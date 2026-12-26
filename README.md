@@ -42,3 +42,7 @@ Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`
 ## Files
 
 Drawings are `.quadrille` files: plain JSON, with every length in inches.
+
+## License
+
+[MIT](LICENSE)
