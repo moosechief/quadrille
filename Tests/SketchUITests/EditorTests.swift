@@ -1,0 +1,361 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import SketchCore
+@testable import SketchUI
+
+/// Drives the real window contents with mouse and key events.
+@MainActor @Suite(.serialized)
+final class EditorTests {
+    private var editor: Editor!
+    private var window: NSWindow!
+    private var canvas: CanvasView!
+
+    init() throws {
+        _ = NSApplication.shared
+        editor = Editor(showsStart: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView(editor: editor))
+        settle()
+        canvas = try #require(find(in: window.contentView!))
+    }
+
+    private func settle() {
+        window.contentView!.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
+
+    private func find(in v: NSView) -> CanvasView? {
+        (v as? CanvasView) ?? v.subviews.lazy.compactMap { self.find(in: $0) }.first
+    }
+
+    private func drag(_ from: Point, _ to: Point, _ flags: NSEvent.ModifierFlags = []) {
+        func event(_ t: NSEvent.EventType, _ p: Point) -> NSEvent {
+            NSEvent.mouseEvent(with: t, location: canvas.convert(editor.toScreen(p), to: nil), modifierFlags: flags, timestamp: 0,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        canvas.mouseDown(with: event(.leftMouseDown, from))
+        canvas.mouseDragged(with: event(.leftMouseDragged, to))
+        canvas.mouseUp(with: event(.leftMouseUp, to))
+    }
+
+    private func press(_ keys: String, code: UInt16 = 0) {
+        for c in code == 0 ? keys.map(String.init) : [keys] {
+            canvas.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                  context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!)
+        }
+    }
+
+    private func snapshot(_ name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"] else { return }
+        settle()
+        let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+
+    @Test func sketchARoomThenFixItsSizes() throws {
+        try snapshot("1-blank")
+        drag(Point(0, 0), Point(119, 1))   // sloppy on purpose; the paper straightens it
+        drag(Point(120, 0), Point(121, 95))
+        drag(Point(120, 96), Point(1, 97))
+        drag(Point(0, 96), Point(0, 1))
+        #expect(editor.drawing.shapes.map(\.length) == [120, 96, 120, 96])
+
+        press("v")
+        drag(Point(60, 0), Point(60, 0))
+        press("12' 6")
+        try snapshot("2-typing")
+        press("\r", code: 36)
+        #expect(editor.drawing.shapes.map(\.length) == [150, 96, 150, 96])
+
+        press("r")
+        drag(Point(24, 24), Point(60, 60))
+        press("40"); press("\t", code: 48); press("20"); press("\r", code: 36)
+        let table = try #require(editor.selected)
+        #expect([table.width, table.depth] == [40, 20])
+        try snapshot("3-room")
+
+        let before = editor.drawing
+        editor.rescaleDrawing(soSelectedIs: 80)
+        #expect(abs(editor.drawing.shapes[0].length - 300) < 1e-6)
+        editor.undo()
+        #expect(editor.drawing == before)
+
+        editor.setup.paper = .dot
+        editor.setup.units = .metric
+        editor.selection = []
+        try snapshot("4-dots-metric")
+    }
+
+    @Test func lettersPickToolsUnlessASizeIsBeingTyped() {
+        drag(Point(0, 0), Point(120, 0))
+        press("300 mm"); press("\r", code: 36)
+        #expect(abs(editor.drawing.shapes[0].length - 300 / 25.4) < 1e-9)
+        press("h")
+        #expect(editor.tool == .hand)
+        press("\u{7f}", code: 51)
+        #expect(editor.drawing.shapes.isEmpty)
+    }
+
+    @Test func startScreenAppliesABundle() throws {
+        editor.choosing = Setup(.house)
+        try snapshot("5-start")
+        press("w1")                       // ignored while the start screen is up
+        #expect(editor.drawing.shapes.isEmpty)
+        press("\r", code: 36)             // Return alone gets you to the paper
+        #expect(editor.choosing == nil && editor.setup == Setup(.house) && editor.tool == .wall && editor.grid.step == 6)
+        editor.choosing = Setup(.house)
+        press("\u{1b}", code: 53)
+        #expect(editor.setup == Setup(.blank))
+    }
+
+    @Test func circuitLinesStayJoined() throws {
+        editor.start(Setup(.circuit))
+        #expect(editor.tool == .line && editor.grid.step == 0.1)
+        press("w")
+        #expect(editor.tool == .line)     // no walls in a circuit
+        drag(Point(0, 0), Point(1.01, 0.01))
+        drag(Point(1, 0), Point(1, 0.5))
+        press("0.35"); press("\r", code: 36)
+        #expect(abs(editor.drawing.shapes[0].length - 1) < 1e-9)
+        #expect(abs(editor.drawing.shapes[1].length - 0.35) < 1e-9)
+        editor.start(Setup(.parts))
+        #expect(editor.grid.step == 0.25)
+    }
+
+    private func click(_ p: Point) { drag(p, p) }
+
+    private func drawRoom() {
+        let p = [Point(0, 0), Point(240, 0), Point(240, 144), Point(0, 144)]
+        editor.tool = .wall
+        for i in 0..<4 { drag(p[i], p[(i + 1) % 4]) }
+    }
+
+    @Test func houseWithTwoFloors() throws {
+        drawRoom()
+        press("d"); click(Point(60, 144))
+        #expect(editor.selected?.kind == .door)
+        press("30"); press("\r", code: 36)
+        #expect(editor.selected?.span == 30)
+        press("n"); click(Point(120, 0))
+        press("o"); drag(Point(150, 48), Point(198, 96))
+        press("p"); for c in [Point(30, 30), Point(78, 30), Point(78, 54), Point(54, 54), Point(54, 78), Point(30, 78), Point(30, 30)] { click(c) }
+        #expect(editor.selected?.points.count == 6)
+        press("t"); click(Point(96, 60))
+        let field = try #require(canvas.textField)
+        field.stringValue = "Kitchen"
+        canvas.endText(keep: true)
+        #expect(editor.selected?.text == "Kitchen")
+        press("r"); drag(Point(96, 96), Point(132, 120))
+        let h = try #require(canvas.rotateHandle())
+        let c = editor.toScreen(h.center)
+        drag(editor.toPaper(h.at), editor.toPaper(CGPoint(x: c.x + 60, y: c.y - 60)))
+        #expect(abs(editor.selected!.rotation - .pi / 4) < 0.01)
+        try snapshot("6-house-rough")
+
+        editor.selectAll()
+        #expect(editor.selection.count == 10)
+        press("s")
+        editor.selection = []
+        try snapshot("7-house-settled")
+
+        editor.selection = Set(editor.drawing.shapes.filter { $0.kind == .wall }.map(\.id))
+        canvas.copy(nil)
+        editor.addFloor(above: true)
+        canvas.paste(nil)
+        #expect(editor.drawing.shapes.count == 6)   // the walls bring the door and window
+        #expect(editor.drawing.shapes[0].a == editor.floors[0].drawing.shapes[0].a)
+        editor.undo()
+        try snapshot("8-upstairs")
+        editor.undo()
+        #expect(editor.floors.count == 1 && editor.drawing.shapes.count == 10)
+        editor.redo()
+        #expect(editor.floors.count == 2)
+    }
+
+    @Test func marqueeGroupLockDuplicate() {
+        press("r"); drag(Point(0, 0), Point(24, 24))
+        press("r"); drag(Point(48, 0), Point(72, 24))
+        drag(Point(-20, -20), Point(90, 40))
+        #expect(editor.selection.count == 2)
+        editor.group()
+        editor.selection = []
+        click(Point(12, 12))
+        #expect(editor.selection.count == 2)
+        editor.duplicate()
+        #expect(editor.drawing.shapes.count == 4 && editor.selection.count == 2)
+        #expect(editor.selectedShapes[0].group != editor.drawing.shapes[0].group)
+        editor.toggleLock()
+        press("\u{7f}", code: 51)
+        press("", code: 124)
+        #expect(editor.drawing.shapes.count == 4)
+        editor.toggleLock()
+        let x = editor.selectedShapes[0].a.x
+        press("", code: 124)
+        #expect(editor.selectedShapes[0].a.x == x + 6)
+    }
+
+    @Test func isometricBoxes() throws {
+        editor.start(Setup(.parts))
+        editor.setup.paper = .isometric
+        press("r"); drag(Point(0, 0), Point(2.6, 0))
+        #expect(editor.selected?.kind == .polygon)
+        for (p, q) in editor.selected!.edges { #expect(abs((q - p).length - 1.5) < 1e-6) }
+        press("r"); drag(Point(0, 0), Point(1.3, 2.25))
+        press("l"); drag(Point(2.6, 0), Point(2.6, 1.5))
+        try snapshot("9-isometric")
+    }
+
+    @Test func documentsSaveAndReopen() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).quadrille")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let doc = SketchDocument()
+        doc.editor.start(Setup(.house))
+        #expect(!doc.isDocumentEdited)
+        doc.editor.edit { $0.add([Shape(.wall, Point(0, 0), Point(150, 0))]) }
+        doc.editor.addFloor(above: true)
+        #expect(doc.isDocumentEdited)
+        try doc.write(to: url, ofType: SketchDocument.fileType)
+
+        let again = SketchDocument()
+        try again.read(from: url, ofType: SketchDocument.fileType)
+        // Files from when the app was called Scale Sketch open too, and keep their name when saved.
+        let old = SketchDocument()
+        try old.read(from: url, ofType: SketchDocument.oldFileType)
+        old.fileType = SketchDocument.oldFileType
+        #expect(old.editor.floors == again.editor.floors)
+        #expect(old.writableTypes(for: .saveOperation) == [SketchDocument.oldFileType])
+        #expect(old.writableTypes(for: .saveAsOperation) == [SketchDocument.fileType])
+        #expect(again.editor.file == doc.editor.file)
+        #expect(again.editor.choosing == nil && !again.isDocumentEdited)
+        #expect(again.editor.drawing.shapes[0].length == 150)
+        again.editor.undo()
+        #expect(again.editor.drawing.shapes.count == 1)
+    }
+
+    @Test func tapeCatchesWallFaces() throws {
+        drawRoom()
+        press("m"); drag(Point(3, 60), Point(236, 60.5))
+        let t = try #require(editor.tape)
+        #expect(abs((t.to - t.from).length - 235.5) < 1e-6)   // 240 less one wall thickness
+        try snapshot("10-tape")
+        #expect(editor.drawing.shapes.count == 4)
+        press("v")
+        #expect(editor.tape == nil)
+    }
+
+    private func furnish() {
+        drawRoom()
+        press("d"); click(Point(60, 144))
+        press("n"); click(Point(120, 0))
+        press("w"); drag(Point(150, 0), Point(150, 144))
+        press("r"); drag(Point(30, 30), Point(90, 66))
+        editor.edit { $0.update([$0.shapes.last!.id]) { $0.height = 30 } }
+        editor.setup.look = .clean
+    }
+
+    @Test func sizesStayOnShow() throws {
+        furnish()
+        editor.selection = [editor.drawing.shapes[0].id]
+        press("i")
+        #expect(editor.drawing.shapes[0].labeled)
+        editor.selection = []
+        editor.setup.showSizes = true
+        try snapshot("11-all-sizes")
+    }
+
+    @Test func threeQuarterView() throws {
+        furnish()
+        editor.selection = [editor.drawing.shapes[0].id]
+        canvas.copy(nil)
+        editor.addFloor(above: true)
+        canvas.paste(nil)
+        editor.go(to: 0)
+        editor.togglePeek()
+        #expect(editor.peek?.allFloors == true)
+        editor.peek?.allFloors = false
+        try snapshot("12-three-quarter")
+        press("", code: 124)
+        #expect(editor.peek?.corner == 1)
+        press("w")
+        #expect(editor.tool != .wall)
+        editor.peek = .init(corner: 2, allFloors: true)
+        try snapshot("13-three-quarter-stacked")
+        #expect(Export.picture(of: editor, paper: false) != nil)
+        press("\u{1b}", code: 53)
+        #expect(editor.peek == nil)
+    }
+
+    /// Width and height in points of the dark marks in part of a PDF page.
+    private func ink(_ data: Data, page: Int = 1, in area: CGRect) throws -> CGSize {
+        let pdf = try #require(CGPDFDocument(CGDataProvider(data: data as CFData)!)?.page(at: page)), k = 8.0
+        let w = Int(area.width * k), h = Int(area.height * k)
+        var px = [UInt8](repeating: 255, count: w * h)
+        let g = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        g.scaleBy(x: k, y: k)
+        g.translateBy(x: -area.minX, y: -area.minY)
+        g.drawPDFPage(pdf)
+        var (x0, x1, y0, y1) = (w, 0, h, 0)
+        for y in 0..<h { for x in 0..<w where px[y * w + x] < 128 { (x0, x1, y0, y1) = (min(x0, x), max(x1, x), min(y0, y), max(y1, y)) } }
+        return CGSize(width: Double(x1 - x0 + 1) / k, height: Double(y1 - y0 + 1) / k)
+    }
+
+    @Test func pdfLinesMeasureTrue() throws {
+        editor.start(Setup(.house))
+        editor.setup.look = .clean
+        editor.edit { $0.add([Shape(.line, Point(0, 0), Point(120, 0)), Shape(.line, Point(0, 0), Point(0, 60))]) }
+        // 10' at 1/4" = 1' is 2 1/2" of paper: 180 points. Round line ends add the 2-point line width.
+        let options = Export.PDFOptions(scale: 1.0 / 48, page: CGSize(width: 612, height: 792), paper: false)
+        let data = Export.pdf(floors: editor.floors, setup: editor.setup, name: "Test", options)
+        let size = try ink(data, in: CGRect(x: 40, y: 80, width: 530, height: 670))
+        #expect(abs(size.width - 182) < 0.4 && abs(size.height - 92) < 0.4, "\(size)")
+    }
+
+    @Test func bigHousesSpreadOverSheets() throws {
+        furnish()
+        editor.addFloor(above: true)
+        editor.edit { $0.add([Shape(.wall, Point(0, 0), Point(960, 0))]) }
+        let o = Export.PDFOptions(scale: 1.0 / 48, page: CGSize(width: 612, height: 792), paper: true)
+        let data = Export.pdf(floors: editor.floors, setup: editor.setup, name: "House", o)
+        let n = CGPDFDocument(CGDataProvider(data: data as CFData)!)!.numberOfPages
+        // Floor 1 fits one sheet; an 80' wall is 20" long and needs three 10" wide ones.
+        #expect(n == Export.sheets(floors: editor.floors, setup: editor.setup, o).count && n == 4)
+        if let dir = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"] {
+            try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("14-house.pdf"))
+            try #require(Export.picture(of: editor, paper: true)).write(to: URL(fileURLWithPath: dir).appendingPathComponent("15-picture.png"))
+        }
+    }
+
+    @Test func insideSizeCanBeTyped() {
+        drawRoom()
+        editor.selection = [editor.drawing.shapes[0].id]
+        editor.setInside(to: 200)
+        #expect(editor.drawing.insideLength(of: editor.selected!) == 200)
+        #expect(editor.drawing.shapes[2].length == 204.5)   // the room stays square
+    }
+
+    @Test func everyMenuCommandIsWiredUp() {
+        let menu = AppDelegate().makeMenu(), doc = SketchDocument()
+        let targets: [AnyObject] = [doc, canvas, NSApp, window, NSDocumentController.shared]
+        for item in menu.items.flatMap({ $0.submenu?.items ?? [] }) {
+            guard let action = item.action, item.submenu == nil else { continue }
+            #expect(targets.contains { $0.responds(to: action) }, "\(item.title)")
+        }
+    }
+
+    @Test func chosenWallThicknessIsUsed() {
+        var s = Setup(.house)
+        s.wallThickness = 6.5
+        editor.start(s)
+        drag(Point(0, 0), Point(120, 0))
+        #expect(editor.drawing.shapes[0].thickness == 6.5)
+    }
+
+    @Test func zoomKeepsThePointUnderTheCursor() {
+        let p = CGPoint(x: 300, y: 200), before = editor.toPaper(p)
+        editor.zoom(by: 3, at: p)
+        #expect(editor.toPaper(p).isNear(before))
+    }
+}

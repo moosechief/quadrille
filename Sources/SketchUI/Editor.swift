@@ -1,0 +1,434 @@
+import AppKit
+import SketchCore
+
+typealias Shape = SketchCore.Shape
+typealias Point = SketchCore.Point
+
+public enum Tool: String, CaseIterable {
+    case select, hand, wall, door, window, line, rectangle, ellipse, polygon, text, tape
+
+    var key: String {
+        switch self {
+        case .select: "V"
+        case .hand: "H"
+        case .wall: "W"
+        case .door: "D"
+        case .window: "N"
+        case .line: "L"
+        case .rectangle: "R"
+        case .ellipse: "O"
+        case .polygon: "P"
+        case .text: "T"
+        case .tape: "M"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .select: "cursorarrow"
+        case .hand: "hand.raised"
+        case .wall, .line: "line.diagonal"
+        case .door: "door.left.hand.open"
+        case .window: "window.vertical.closed"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        case .polygon: "hexagon"
+        case .text: "textformat"
+        case .tape: "ruler"
+        }
+    }
+    var shape: Shape.Kind? { Shape.Kind(rawValue: rawValue) }
+    var needsWalls: Bool { self == .wall || self == .door || self == .window }
+}
+
+/// A size being typed straight onto the selected shape.
+struct Typing: Equatable {
+    var dimension: Measure
+    var text: String
+}
+
+@MainActor
+public final class Editor: ObservableObject {
+    private struct Snapshot {
+        var floors: [Floor]
+        var floor: Int
+    }
+
+    @Published private(set) var floors = [Floor(name: "Floor 1")]
+    @Published private(set) var floor = 0
+    @Published var selection: Set<UUID> = []
+    @Published var tool: Tool = .wall {
+        didSet {
+            if tool != .polygon { polygon = [] }
+            if tool != .tape { tape = nil }
+        }
+    }
+    /// Settings of the current drawing.
+    @Published var setup = Setup(.blank) {
+        didSet { if setup != oldValue && !loading { changed(.changeDone) } }
+    }
+    /// Settings being picked on the start screen; nil when it is closed.
+    @Published var choosing: Setup?
+    @Published var typing: Typing?
+    /// Shape under the pointer while it is being drawn.
+    @Published var draft: Shape?
+    /// Corners placed so far with the polygon tool, and where the pointer is now.
+    @Published var polygon: [Point] = []
+    @Published var pointer = Point(0, 0)
+    @Published var marquee: CGRect?
+    /// The tape measure's two ends. It isn't part of the drawing.
+    @Published var tape: (from: Point, to: Point)?
+    /// Set while the 3/4 view is showing.
+    @Published var peek: Peek?
+    struct Peek: Equatable { var corner = 0; var allFloors = false }
+    /// Paper position at the window's top-left corner, and zoom in points per inch.
+    @Published var origin = Point(-120, -72)
+    @Published var zoom = 32.0 / 12
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
+    private var loading = false
+    private var fitWhenShown = false
+    var canvasSize = CGSize.zero
+
+    var focusCanvas: () -> Void = {}
+    /// Puts any words still being typed into the drawing.
+    var finishText: () -> Void = {}
+    /// Tells the document it has unsaved changes.
+    var changed: (NSDocument.ChangeType) -> Void = { _ in }
+
+    init(showsStart: Bool = true) {
+        if showsStart { choosing = Setup(.house) }
+    }
+
+    var drawing: Drawing {
+        get { floors[floor].drawing }
+        set { floors[floor].drawing = newValue }
+    }
+    var units: UnitSystem { setup.units }
+    var tools: [Tool] { Tool.allCases.filter { !$0.needsWalls || setup.hasWalls } }
+    var grid: Grid { Grid(pointsPerInch: zoom, units: units) }
+    var snapper: Snapper {
+        Snapper(grid: grid.snap, reach: 10 / zoom, isometric: setup.paper == .isometric,
+                guides: floorBelow?.shapes.filter { $0.kind != .text }.flatMap(\.corners) ?? [])
+    }
+    /// The tape also catches on the real faces of walls, not only their center lines.
+    var tapeSnapper: Snapper {
+        var s = snapper
+        let faces = drawing.wallFaces
+        s.guides += faces.corners
+        s.edges = faces.edges
+        return s
+    }
+    var renderer: Renderer { Renderer(zoom: zoom, origin: origin, size: canvasSize, setup: setup) }
+    /// False while the start screen or the 3/4 view covers the paper.
+    var isDrawing: Bool { choosing == nil && peek == nil }
+    var peekFaces: [Face] {
+        guard let p = peek else { return [] }
+        return Solids.picture(of: p.allFloors ? floors.map(\.drawing) : [drawing], corner: p.corner)
+    }
+    var floorBelow: Drawing? { floor > 0 ? floors[floor - 1].drawing : nil }
+    var selected: Shape? { selection.count == 1 ? drawing[selection.first!] : nil }
+    var selectedShapes: [Shape] { drawing.shapes.filter { selection.contains($0.id) } }
+    /// The part of the selection that isn't locked.
+    var movable: Set<UUID> { Set(selectedShapes.filter { !$0.locked }.map(\.id)) }
+    var canUndo: Bool { !undoStack.isEmpty && isDrawing }
+    var canRedo: Bool { !redoStack.isEmpty && isDrawing }
+
+    // MARK: Starting and opening
+
+    /// Return on the start screen.
+    func start(_ chosen: Setup) {
+        loading = true
+        setup = chosen
+        loading = false
+        choosing = nil
+        tool = chosen.hasWalls ? .wall : .line
+        zoom = 16 / chosen.square
+        origin = Point(-20 * chosen.square, -12 * chosen.square)
+        focusCanvas()
+    }
+
+    var file: SketchFile { SketchFile(setup: setup, floors: floors) }
+
+    func load(_ file: SketchFile) {
+        loading = true
+        setup = file.setup
+        loading = false
+        (floors, floor, choosing) = (file.floors, 0, nil)
+        (undoStack, redoStack, selection, typing, draft) = ([], [], [], nil, nil)
+        tool = .select
+        if canvasSize == .zero { fitWhenShown = true } else { zoomToFit() }
+    }
+
+    func canvasResized(_ size: CGSize) {
+        canvasSize = size
+        guard fitWhenShown, size.width > 0 else { return }
+        fitWhenShown = false
+        DispatchQueue.main.async { self.zoomToFit() }
+    }
+
+    // MARK: View
+
+    func toPaper(_ p: CGPoint) -> Point { Point(origin.x + p.x / zoom, origin.y + p.y / zoom) }
+    func toScreen(_ p: Point) -> CGPoint { CGPoint(x: (p.x - origin.x) * zoom, y: (p.y - origin.y) * zoom) }
+
+    func zoom(by factor: Double, at p: CGPoint) {
+        let fixed = toPaper(p)
+        zoom = min(1600, max(0.02, zoom * factor))
+        origin = Point(fixed.x - p.x / zoom, fixed.y - p.y / zoom)
+    }
+
+    func zoomCentered(by factor: Double) {
+        zoom(by: factor, at: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2))
+    }
+
+    func zoomToFit() {
+        guard let (lo, hi) = drawing.bounds(of: Set(drawing.shapes.map(\.id))), canvasSize.width > 0 else { return }
+        let across = max(canvasSize.width - 160, 100), down = max(canvasSize.height - 200, 100)
+        zoom = min(1600, max(0.02, min(across / max(hi.x - lo.x, 0.1), down / max(hi.y - lo.y, 0.1))))
+        origin = Point((lo.x + hi.x) / 2 - canvasSize.width / 2 / zoom, (lo.y + hi.y) / 2 - canvasSize.height / 2 / zoom)
+    }
+
+    // MARK: Changes
+
+    private func record(_ before: Snapshot) {
+        undoStack.append(before)
+        redoStack = []
+        changed(.changeDone)
+    }
+
+    /// Records the floor as it was `before` for undo, if it really changed.
+    func commit(from before: Drawing) {
+        guard before != drawing else { return }
+        var old = floors
+        old[floor].drawing = before
+        record(Snapshot(floors: old, floor: floor))
+    }
+
+    func edit(_ change: (inout Drawing) -> Void) {
+        let before = drawing
+        change(&drawing)
+        commit(from: before)
+    }
+
+    func undo() {
+        guard let s = undoStack.popLast() else { return }
+        redoStack.append(Snapshot(floors: floors, floor: floor))
+        restore(s)
+        changed(.changeUndone)
+    }
+
+    func redo() {
+        guard let s = redoStack.popLast() else { return }
+        undoStack.append(Snapshot(floors: floors, floor: floor))
+        restore(s)
+        changed(.changeRedone)
+    }
+
+    private func restore(_ s: Snapshot) {
+        (floors, floor) = (s.floors, s.floor)
+        (typing, polygon, tape) = (nil, [], nil)
+        selection = selection.filter { drawing[$0] != nil }
+    }
+
+    // MARK: Floors
+
+    func go(to i: Int) {
+        guard floors.indices.contains(i), i != floor else { return }
+        finishText()
+        (floor, selection, typing, polygon, tape) = (i, [], nil, [], nil)
+    }
+
+    func addFloor(above: Bool) {
+        finishText()
+        let before = Snapshot(floors: floors, floor: floor), at = above ? floors.count : 0
+        let used = Set(floors.map(\.name))
+        let name = above ? (1...).lazy.map { "Floor \($0)" }.first { !used.contains($0) }!
+            : used.contains("Basement") ? "Lower \(floors.count)" : "Basement"
+        floors.insert(Floor(name: name), at: at)
+        record(before)
+        (floor, selection, typing) = (at, [], nil)
+    }
+
+    func rename(floor i: Int, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != floors[i].name else { return }
+        let before = Snapshot(floors: floors, floor: floor)
+        floors[i].name = name
+        record(before)
+    }
+
+    func deleteFloor(_ i: Int) {
+        guard floors.count > 1 else { return }
+        let before = Snapshot(floors: floors, floor: floor), current = floors[floor].id
+        floor = 0
+        floors.remove(at: i)
+        floor = floors.firstIndex { $0.id == current } ?? min(i, floors.count - 1)
+        (selection, typing) = ([], nil)
+        record(before)
+    }
+
+    // MARK: Selection
+
+    func pick(_ id: UUID, extending: Bool) {
+        let ids = drawing.withGroups([id])
+        if extending {
+            selection = selection.isSuperset(of: ids) ? selection.subtracting(ids) : selection.union(ids)
+        } else if !selection.contains(id) {
+            selection = ids
+        }
+    }
+
+    func selectAll() {
+        tool = .select
+        selection = Set(drawing.shapes.map(\.id))
+    }
+
+    func deleteSelection() {
+        guard !movable.isEmpty else { return }
+        let ids = movable
+        edit { $0.delete(ids) }
+        selection = selection.filter { drawing[$0] != nil }
+        typing = nil
+    }
+
+    func insert(_ shapes: [Shape], offset: Point) {
+        var new = Drawing.copies(of: shapes)
+        for i in new.indices where !new[i].isOpening { new[i].translate(offset) }
+        edit { $0.add(new) }
+        tool = .select
+        selection = Set(new.map(\.id)).filter { drawing[$0] != nil }
+    }
+
+    func duplicate() {
+        guard !selection.isEmpty else { return }
+        let step = grid.step * 2
+        // A copied wall brings its doors and windows.
+        insert(drawing.shapes.filter { selection.contains($0.id) || $0.host.map(selection.contains) ?? false }, offset: Point(step, step))
+    }
+
+    func group() {
+        guard selection.count > 1 else { return }
+        let id = UUID()
+        edit { $0.update(selection) { $0.group = id } }
+    }
+
+    func ungroup() { edit { $0.update(selection) { $0.group = nil } } }
+
+    func toggleLock() {
+        let lock = !movable.isEmpty
+        edit { $0.update(selection) { $0.locked = lock } }
+        typing = nil
+    }
+
+    func toggleSettled() {
+        let settle = selectedShapes.contains { !$0.settled }
+        edit { $0.update(selection) { $0.settled = settle } }
+    }
+
+    func toggleLabels() {
+        let show = selectedShapes.contains { !$0.labeled && $0.kind != .text }
+        edit { $0.update(selection) { $0.labeled = show && $0.kind != .text } }
+    }
+
+    func togglePeek() {
+        finishText()
+        peek = peek == nil ? Peek(allFloors: floors.count > 1) : nil
+        (typing, polygon, tape) = (nil, [], nil)
+        focusCanvas()
+    }
+
+    func rotateSelection(by angle: Double) {
+        guard let (lo, hi) = drawing.bounds(of: movable) else { return }
+        edit { $0.rotate(movable, by: angle, around: (lo + hi) * 0.5) }
+    }
+
+    func nudge(_ dx: Double, _ dy: Double) {
+        let g = grid.snap
+        edit { $0.move(movable, by: Point(dx * g, dy * g)) }
+    }
+
+    // MARK: Sizes
+
+    func set(_ dimension: Measure, to value: Double) {
+        guard let s = selected else { return }
+        edit { $0.set(dimension, of: s.id, to: value) }
+    }
+
+    /// Sets a wall's length by the clear space between the walls at its ends.
+    func setInside(to value: Double) {
+        guard let s = selected, let inside = drawing.insideLength(of: s) else { return }
+        set(.length, to: value + s.length - inside)
+    }
+
+    /// The selected line (or box's width) is really `value`: rescale this floor to match,
+    /// and the view with it, so the sketch doesn't jump on screen. Other floors rescale too.
+    func rescaleDrawing(soSelectedIs value: Double) {
+        guard let s = selected else { return }
+        let current = s.isLinear ? s.length : s.width
+        guard current > 0 else { return }
+        let factor = value / current, anchor = toScreen(s.a), before = Snapshot(floors: floors, floor: floor)
+        for i in floors.indices { floors[i].drawing.rescale(by: factor, around: s.a) }
+        drawing.update([s.id]) { $0.settled = true }
+        record(before)
+        zoom = min(1600, max(0.02, zoom / factor))
+        origin = Point(s.a.x - anchor.x / zoom, s.a.y - anchor.y / zoom)
+    }
+
+    /// Typing a size onto the selected shape. Returns true if the key was used.
+    func type(_ characters: String) -> Bool {
+        guard let s = selected, !s.locked, s.kind != .text, s.kind != .polygon else { return false }
+        if typing == nil {
+            guard let c = characters.first, c.isASCII, c.isNumber || c == "." else { return false }
+            typing = Typing(dimension: s.isLinear ? .length : .width, text: "")
+        }
+        typing!.text += characters
+        return true
+    }
+
+    func finishTyping(moveToNext: Bool = false) {
+        guard let t = typing else { return }
+        guard let value = units.parse(t.text) else {
+            if t.text.isEmpty { typing = nil } else { NSSound.beep() }
+            return
+        }
+        set(t.dimension, to: value)
+        typing = moveToNext && t.dimension == .width && selected?.isBox == true ? Typing(dimension: .depth, text: "") : nil
+    }
+
+    // MARK: Polygons and text
+
+    func finishPolygon() {
+        let s = Shape(polygon: polygon)
+        polygon = []
+        guard s.isDrawable else { return }
+        edit { $0.add([s]) }
+        tool = .select
+        selection = [s.id]
+    }
+
+    nonisolated static func font(_ size: Double) -> NSFont { .systemFont(ofSize: size) }
+
+    /// Adds words at `p`, or changes the words of `existing`. Empty words delete it.
+    func setText(_ words: String, at p: Point, textSize: Double, existing: UUID?) {
+        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let m = NSAttributedString(string: words, attributes: [.font: Self.font(100)]).size()
+        let size = Point(m.width * textSize / 100, m.height * textSize / 100)
+        if let id = existing {
+            if words.isEmpty { return edit { $0.delete([id]) } }
+            edit {
+                $0.update([id]) {
+                    var new = Shape(text: words, at: $0.a, textSize: textSize, size: size)
+                    let fixed = $0.corners[0]
+                    new.rotation = $0.rotation
+                    new.translate(fixed - new.corners[0])
+                    ($0.a, $0.b, $0.text) = (new.a, new.b, words)
+                }
+            }
+        } else if !words.isEmpty {
+            let s = Shape(text: words, at: p, textSize: textSize, size: size)
+            edit { $0.add([s]) }
+            selection = [s.id]
+        }
+        tool = .select
+    }
+}

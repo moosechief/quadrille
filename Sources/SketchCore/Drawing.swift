@@ -1,0 +1,265 @@
+import Foundation
+
+public enum Measure { case length, width, depth, thickness }
+
+/// Everything on one floor.
+public struct Drawing: Codable, Equatable {
+    public var shapes: [Shape] = []
+    public init() {}
+
+    public subscript(id: UUID) -> Shape? { shapes.first { $0.id == id } }
+
+    public func hit(_ p: Point, slop: Double) -> Shape? {
+        shapes.last { $0.isOpening && $0.contains(p, slop: slop) }
+            ?? shapes.last { $0.isLinear && $0.contains(p, slop: slop) }
+            ?? shapes.last { $0.contains(p, slop: slop) }
+    }
+
+    /// Adds the rest of any group that is partly in `ids`.
+    public func withGroups(_ ids: Set<UUID>) -> Set<UUID> {
+        let groups = Set(shapes.filter { ids.contains($0.id) }.compactMap(\.group))
+        return ids.union(shapes.filter { $0.group.map(groups.contains) ?? false }.map(\.id))
+    }
+
+    /// Runs after every change: locked shapes stay put, and doors and windows stay in their walls.
+    private mutating func tidy(from before: Drawing, keepLocked: Bool = true) {
+        let old = Dictionary(before.shapes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        if keepLocked {
+            for i in shapes.indices where shapes[i].locked && !shapes[i].isOpening {
+                if let was = old[shapes[i].id], was.locked { shapes[i] = was }
+            }
+        }
+        let walls = Dictionary(shapes.filter { $0.kind == .wall }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        shapes.removeAll { s in s.isOpening && s.host.flatMap { walls[$0] } == nil }
+        for i in shapes.indices where shapes[i].isOpening {
+            let w = walls[shapes[i].host!]!
+            guard w.length > 0 else { continue }
+            // `along` counts from the first end. If only that end moved, the opening itself shouldn't.
+            if let was = old[w.id], !was.a.isNear(w.a), was.b.isNear(w.b) { shapes[i].along += w.length - was.length }
+            shapes[i].span = min(shapes[i].span, w.length)
+            let half = shapes[i].span / 2, u = (w.b - w.a) * (1 / w.length)
+            shapes[i].along = min(max(shapes[i].along, half), w.length - half)
+            shapes[i].a = w.a + u * (shapes[i].along - half)
+            shapes[i].b = w.a + u * (shapes[i].along + half)
+            shapes[i].thickness = w.thickness
+        }
+    }
+
+    public mutating func add(_ new: [Shape]) {
+        shapes += new
+        tidy(from: self)
+    }
+
+    public mutating func delete(_ ids: Set<UUID>) {
+        shapes.removeAll { ids.contains($0.id) }
+        tidy(from: self)
+    }
+
+    /// Changes looks or grouping, not position.
+    public mutating func update(_ ids: Set<UUID>, _ change: (inout Shape) -> Void) {
+        for i in shapes.indices where ids.contains(shapes[i].id) { change(&shapes[i]) }
+    }
+
+    /// Copies with fresh identities; groups and doors point at the copies.
+    public static func copies(of shapes: [Shape]) -> [Shape] {
+        var ids: [UUID: UUID] = [:], groups: [UUID: UUID] = [:]
+        for s in shapes {
+            ids[s.id] = UUID()
+            if let g = s.group, groups[g] == nil { groups[g] = UUID() }
+        }
+        return shapes.map { s in
+            var c = s
+            c.id = ids[s.id]!
+            c.group = s.group.map { groups[$0]! }
+            c.locked = false
+            if let h = s.host {
+                c.host = ids[h] ?? h
+                if ids[h] == nil { c.along += s.span }
+            }
+            return c
+        }
+    }
+
+    // MARK: Sizes
+
+    /// Sets one exact size, which settles the shape. Rooms stay closed: walls joined to the moving end
+    /// come along. Lines do the same with other lines. Walls and lines don't pull on each other.
+    public mutating func set(_ dimension: Measure, of id: UUID, to value: Double) {
+        guard value > 0, let i = shapes.firstIndex(where: { $0.id == id }), !shapes[i].locked else { return }
+        let before = self
+        shapes[i].settled = true
+        switch dimension {
+        case .thickness: shapes[i].thickness = value
+        case .width where shapes[i].isOpening: shapes[i].span = value
+        case .width: shapes[i].resize(width: value)
+        case .depth: shapes[i].resize(depth: value)
+        case .length:
+            let s = shapes[i]
+            guard s.length > 0 else { return }
+            let delta = (s.b - s.a) * (value / s.length - 1)
+            shapes[i].b = s.b + delta
+            pushWalls(from: s, by: delta)
+        }
+        tidy(from: before)
+    }
+
+    /// Walls running the same way as the push stretch; walls at an angle to it slide over whole.
+    private mutating func pushWalls(from origin: Shape, by delta: Point) {
+        guard delta.length > 0 else { return }
+        let before = shapes
+        var slid: Set<UUID> = [origin.id]
+        var queue: [(Point, Point)] = [(origin.b, origin.b)]
+        while let (p, q) = queue.popLast() {
+            for i in before.indices where before[i].kind == origin.kind && !slid.contains(before[i].id) {
+                let w = before[i]
+                let aMoves = w.a.distance(toSegment: p, q) < 0.001 && !w.a.isNear(origin.a)
+                let bMoves = w.b.distance(toSegment: p, q) < 0.001 && !w.b.isNear(origin.a)
+                guard aMoves || bMoves, w.length > 0 else { continue }
+                let parallel = abs((w.b - w.a).cross(delta)) < 0.001 * w.length * delta.length
+                let touchesAnchor = w.a.isNear(origin.a) || w.b.isNear(origin.a)
+                if parallel || touchesAnchor {
+                    if aMoves { shapes[i].a = w.a + delta }
+                    if bMoves { shapes[i].b = w.b + delta }
+                } else {
+                    slid.insert(w.id)
+                    shapes[i].a = w.a + delta
+                    shapes[i].b = w.b + delta
+                    queue.append((w.a, w.b))
+                }
+            }
+        }
+    }
+
+    /// "This line is really 12 feet": scales every position. Wall thickness, heights and door widths are
+    /// real-world sizes, not sketched ones, so they stay as they are.
+    public mutating func rescale(by factor: Double, around anchor: Point) {
+        guard factor > 0, factor.isFinite else { return }
+        for i in shapes.indices { shapes[i].scale(factor, around: anchor) }
+        tidy(from: self, keepLocked: false)
+    }
+
+    // MARK: Moving
+
+    /// Moves shapes; ends of other walls that touch a moved wall follow, unless detached.
+    /// A lone joined wall moves only sideways, so its neighbours stay straight.
+    /// Doors and windows slide along their wall.
+    public mutating func move(_ ids: Set<UUID>, by raw: Point, detached: Bool = false) {
+        let before = self
+        let moving = shapes.filter { ids.contains($0.id) && $0.isLinear }
+        func follows(_ p: Point, _ kind: Shape.Kind) -> Bool {
+            !detached && moving.contains { $0.kind == kind && p.distance(toSegment: $0.a, $0.b) < 0.001 }
+        }
+        let others = shapes.indices.filter { shapes[$0].isLinear && !ids.contains(shapes[$0].id) }
+        var delta = raw
+        if ids.count == 1, let w = moving.first, w.length > 0,
+           others.contains(where: { follows(shapes[$0].a, shapes[$0].kind) || follows(shapes[$0].b, shapes[$0].kind) }) {
+            let along = (w.b - w.a) * (1 / w.length)
+            delta = raw - along * raw.dot(along)
+        }
+        for i in others {
+            let kind = shapes[i].kind
+            let (a, b) = (follows(shapes[i].a, kind), follows(shapes[i].b, kind))
+            if a { shapes[i].a = shapes[i].a + delta }
+            if b { shapes[i].b = shapes[i].b + delta }
+        }
+        for i in shapes.indices where ids.contains(shapes[i].id) {
+            if !shapes[i].isOpening {
+                shapes[i].translate(delta)
+            } else if let h = shapes[i].host, !ids.contains(h), let w = before[h], w.length > 0 {
+                shapes[i].along += raw.dot(w.b - w.a) / w.length
+            }
+        }
+        tidy(from: before)
+    }
+
+    /// Drags one corner. Wall ends joined at that corner move together.
+    public mutating func moveCorner(_ index: Int, of id: UUID, to p: Point) {
+        guard let i = shapes.firstIndex(where: { $0.id == id }) else { return }
+        let before = self, s = shapes[i]
+        if s.isOpening {
+            guard let w = s.host.flatMap({ before[$0] }), w.length > 0 else { return }
+            let t = min(max((p - w.a).dot(w.b - w.a) / w.length, 0), w.length)
+            let fixed = s.along + (index == 0 ? s.span / 2 : -s.span / 2)
+            shapes[i].span = abs(t - fixed)
+            shapes[i].along = (t + fixed) / 2
+        } else if s.isLinear {
+            let old = s.corners[index]
+            for j in shapes.indices where shapes[j].kind == s.kind {
+                if shapes[j].a.isNear(old) { shapes[j].a = p }
+                if shapes[j].b.isNear(old) { shapes[j].b = p }
+            }
+        } else {
+            shapes[i].moveCorner(index, to: p)
+        }
+        tidy(from: before)
+    }
+
+    public mutating func rotate(_ ids: Set<UUID>, by angle: Double, around c: Point) {
+        let before = self
+        for i in shapes.indices where ids.contains(shapes[i].id) && !shapes[i].isOpening { shapes[i].rotate(by: angle, around: c) }
+        tidy(from: before)
+    }
+
+    /// Bounding box of some shapes.
+    public func bounds(of ids: Set<UUID>) -> (min: Point, max: Point)? {
+        let c = shapes.filter { ids.contains($0.id) }.flatMap(\.corners)
+        guard let f = c.first else { return nil }
+        return c.reduce((f, f)) { (Point(Swift.min($0.0.x, $1.x), Swift.min($0.0.y, $1.y)), Point(Swift.max($0.1.x, $1.x), Swift.max($0.1.y, $1.y))) }
+    }
+
+    /// How far a wall runs past each end to fill the corner where it meets another wall. Zero at a free end.
+    public func extensions(of w: Shape) -> (a: Double, b: Double) {
+        guard w.kind == .wall, w.length > 0 else { return (0, 0) }
+        let u = (w.b - w.a) * (1 / w.length)
+        func extra(_ p: Point) -> Double {
+            shapes.filter {
+                $0.kind == .wall && $0.id != w.id && $0.length > 0 && p.distance(toSegment: $0.a, $0.b) < 0.001
+                    && abs(($0.b - $0.a).cross(u)) > 0.01 * $0.length
+            }.map { $0.thickness / 2 }.max() ?? 0
+        }
+        return (extra(w.a), extra(w.b))
+    }
+
+    /// Outline of a wall, extended at joined ends so corners fill in. Free ends stay exact.
+    public func outline(of w: Shape) -> [Point] {
+        guard w.kind == .wall, w.length > 0 else { return w.corners }
+        let u = (w.b - w.a) * (1 / w.length), n = Point(-u.y, u.x) * (w.thickness / 2), e = extensions(of: w)
+        let a = w.a - u * e.a, b = w.b + u * e.b
+        return [a + n, b + n, b - n, a - n]
+    }
+
+    /// Clear length between the walls at a wall's ends, or nil if both ends are free.
+    public func insideLength(of w: Shape) -> Double? {
+        let e = extensions(of: w), inside = w.length - e.a - e.b
+        return e.a + e.b > 0 && inside > 0 ? inside : nil
+    }
+
+    /// The real faces and corners of walls, for measuring between them.
+    public var wallFaces: (edges: [(Point, Point)], corners: [Point]) {
+        let walls = shapes.filter { $0.kind == .wall && $0.length > 0 }, outlines = walls.map(outline)
+        let sides = outlines.map { [($0[0], $0[1]), ($0[2], $0[3])] }
+        var corners = outlines.flatMap { $0 }
+        for i in walls.indices {
+            for j in walls.indices where j > i {
+                let (v, w) = (walls[i], walls[j]), d = v.b - v.a, e = w.b - w.a, det = d.cross(e)
+                let touching = [v.a, v.b].contains { $0.distance(toSegment: w.a, w.b) < 0.001 }
+                    || [w.a, w.b].contains { $0.distance(toSegment: v.a, v.b) < 0.001 }
+                guard touching, abs(det) > 0.01 * d.length * e.length else { continue }
+                for (p, _) in sides[i] { for (q, _) in sides[j] { corners.append(p + d * ((q - p).cross(e) / det)) } }
+            }
+        }
+        return (sides.flatMap { $0 }, corners)
+    }
+
+    /// Everything that gets drawn, including wall thickness and door swings.
+    public var extent: (min: Point, max: Point)? {
+        let c = shapes.flatMap { s -> [Point] in
+            if s.kind == .wall { return outline(of: s) }
+            guard s.kind == .door, s.length > 0 else { return s.corners }
+            let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (s.swing & 2 == 0 ? 1 : -1)
+            return [s.a, s.b, s.a + n, s.b + n]
+        }
+        guard let f = c.first else { return nil }
+        return c.reduce((f, f)) { (Point(Swift.min($0.0.x, $1.x), Swift.min($0.0.y, $1.y)), Point(Swift.max($0.1.x, $1.x), Swift.max($0.1.y, $1.y))) }
+    }
+}

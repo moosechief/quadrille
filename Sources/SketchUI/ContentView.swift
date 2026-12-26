@@ -1,0 +1,294 @@
+import SketchCore
+import SwiftUI
+
+struct ContentView: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        Canvas(editor: editor)
+            .overlay(alignment: .top) { toolbar.padding(12) }
+            .overlay(alignment: .topLeading) {
+                if !editor.selection.isEmpty && editor.draft == nil {
+                    SelectionPanel(editor: editor).padding(12).padding(.top, 52)
+                }
+            }
+            .overlay(alignment: .bottomLeading) { paperBar.padding(12) }
+            .overlay(alignment: .bottomTrailing) {
+                if editor.setup.hasWalls || editor.floors.count > 1 { FloorList(editor: editor).padding(12) }
+            }
+            .overlay {
+                if let hint {
+                    Text(hint).font(.title3).foregroundStyle(.secondary).allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if editor.peek != nil { ThreeQuarterView(editor: editor) }
+            }
+            .overlay {
+                if let chosen = editor.choosing { StartScreen(editor: editor, chosen: chosen) }
+            }
+            .frame(minWidth: 760, minHeight: 520)
+    }
+
+    private var hint: String? {
+        guard editor.drawing.shapes.isEmpty, editor.floorBelow?.shapes.isEmpty ?? true, editor.draft == nil, editor.polygon.isEmpty, editor.choosing == nil else { return nil }
+        switch editor.tool {
+        case .wall, .line: return "Drag to draw a \(editor.tool.rawValue). Then type its size, like \(example), and press Return."
+        case .rectangle, .ellipse: return "Drag to draw. Then type its width, press Tab, and type its depth."
+        case .polygon: return "Click each corner. Click the first one again to finish."
+        case .text: return nil
+        case .tape: return "Drag between two points to measure."
+        case .door, .window: return "Draw a wall first, then click it to add a \(editor.tool.rawValue)."
+        case .select, .hand: return "Pick a tool above to start drawing."
+        }
+    }
+
+    private var example: String {
+        switch (editor.tool == .wall, editor.units) {
+        case (true, .imperial): "12' 6\""
+        case (false, .imperial): "3 5/16\""
+        case (true, .metric): "3.8 m"
+        case (false, .metric): "40 mm"
+        case (_, .decimal): "0.75"
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 2) {
+            ForEach(editor.tools, id: \.self) { t in
+                Button {
+                    editor.finishText()
+                    editor.tool = t
+                    editor.focusCanvas()
+                } label: {
+                    HStack(alignment: .bottom, spacing: 2) {
+                        if t == .wall {
+                            Rectangle().strokeBorder(lineWidth: 1.5).frame(width: 19, height: 6)
+                                .rotationEffect(.degrees(-45)).frame(width: 17, height: 17)
+                        } else {
+                            Image(systemName: t.symbol).font(.system(size: 15))
+                        }
+                        Text(t.key).font(.system(size: 9)).foregroundStyle(.secondary)
+                    }
+                    .frame(width: 40, height: 32)
+                    .background(editor.tool == t ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(t.rawValue.capitalized) (\(t.key))")
+                .accessibilityLabel(t.rawValue.capitalized)
+            }
+        }
+        .padding(4).panel()
+    }
+
+    private var paperBar: some View {
+        HStack(spacing: 10) {
+            Button { editor.zoomCentered(by: 1 / 1.25) } label: { Image(systemName: "minus") }.accessibilityLabel("Zoom out")
+            Button { editor.zoomToFit() } label: { Image(systemName: "arrow.up.left.and.down.right.magnifyingglass") }
+                .help("Fit the whole drawing").accessibilityLabel("Fit the whole drawing")
+            Button { editor.zoomCentered(by: 1.25) } label: { Image(systemName: "plus") }.accessibilityLabel("Zoom in")
+            Divider().frame(height: 16)
+            Menu("1 \(editor.setup.paper == .isometric ? "space" : "square") = \(editor.units.format(editor.grid.step))") {
+                Picker("Paper", selection: $editor.setup.paper) { ForEach(Paper.allCases, id: \.self) { Text($0.title) } }
+                    .pickerStyle(.inline)
+                Picker("Units", selection: $editor.setup.units) { ForEach(UnitSystem.allCases, id: \.self) { Text($0.name) } }
+                    .pickerStyle(.inline)
+                Picker("Lines", selection: $editor.setup.look) { ForEach(Look.allCases, id: \.self) { Text($0.title) } }
+                    .pickerStyle(.inline)
+                Divider()
+                Toggle("Show All Sizes", isOn: $editor.setup.showSizes)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            Divider().frame(height: 16)
+            Button { editor.togglePeek() } label: { Label("3/4", systemImage: "cube") }
+                .help("See it standing up (⌘3)").accessibilityLabel("3/4 view")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12).padding(.vertical, 8).panel()
+    }
+}
+
+/// Top floor first, like a cutaway of the house.
+private struct FloorList: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(editor.floors.enumerated().reversed()), id: \.element.id) { i, f in
+                Button { editor.go(to: i); editor.focusCanvas() } label: {
+                    Text(f.name).lineLimit(1).frame(width: 96, alignment: .leading)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(i == editor.floor ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(i == editor.floor ? .isSelected : [])
+                .contextMenu {
+                    Button("Rename…") { rename(i) }
+                    Button("Delete \(f.name)") { editor.deleteFloor(i) }.disabled(editor.floors.count < 2)
+                }
+            }
+            Divider().frame(width: 112)
+            Menu("Add Floor") {
+                Button("Above") { editor.addFloor(above: true) }
+                Button("Below") { editor.addFloor(above: false) }
+                Divider()
+                Button("Rename \(editor.floors[editor.floor].name)…") { rename(editor.floor) }
+                Button("Delete \(editor.floors[editor.floor].name)") { editor.deleteFloor(editor.floor) }.disabled(editor.floors.count < 2)
+            }
+            .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 8).padding(.vertical, 3)
+        }
+        .buttonStyle(.plain).padding(6).panel()
+    }
+
+    private func rename(_ i: Int) {
+        let alert = NSAlert(), field = NSTextField(string: editor.floors[i].name)
+        field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+        alert.messageText = "Rename floor"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        if alert.runModal() == .alertFirstButtonReturn { editor.rename(floor: i, to: field.stringValue) }
+    }
+}
+
+/// Appears only while something is selected.
+private struct SelectionPanel: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let s = editor.selected {
+                if s.locked { Text("Locked").foregroundStyle(.secondary) } else { sizes(s).id(s.id) }
+            } else {
+                Text("\(editor.selection.count) shapes").foregroundStyle(.secondary)
+            }
+            actions
+        }
+        .frame(width: 196).padding(12).panel()
+    }
+
+    @ViewBuilder private func sizes(_ s: SketchCore.Shape) -> some View {
+        if s.isLinear { length("Length", s.length, .length) }
+        if let inside = editor.drawing.insideLength(of: s) {
+            EntryField("Inside", editor.units.format(inside), parse: editor.units.parse, editor) { editor.setInside(to: $0) }
+        }
+        if s.kind == .wall { length("Thickness", s.thickness, .thickness) }
+        if s.isBox || s.kind == .polygon || s.isOpening { length("Width", s.width, .width) }
+        if s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
+        if s.kind != .text {
+            EntryField("Height", editor.units.format(s.height), parse: heightOrZero, editor) { v in
+                editor.edit { $0.update([s.id]) { $0.height = v } }
+            }
+        }
+        if s.kind == .window {
+            EntryField("Sill", editor.units.format(s.lift), parse: heightOrZero, editor) { v in
+                editor.edit { $0.update([s.id]) { $0.lift = v } }
+            }
+        }
+        if s.isBox {
+            EntryField("Angle", String(format: "%g°", (s.rotation * 1800 / .pi).rounded() / 10), prompt: "0°",
+                       parse: { Double($0.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)) }, editor) { degrees in
+                editor.edit { $0.rotate([s.id], by: degrees * .pi / 180 - s.rotation, around: s.center) }
+            }
+        }
+        if s.kind == .door {
+            HStack {
+                Button("Flip Hinge") { editor.edit { $0.update([s.id]) { $0.swing ^= 1 } } }
+                Button("Flip Side") { editor.edit { $0.update([s.id]) { $0.swing ^= 2 } } }
+            }.controlSize(.small)
+        }
+        if s.isLinear || s.kind == .rectangle || s.kind == .ellipse {
+            Divider()
+            Text("Rescale the whole drawing so this \(s.isLinear ? s.kind.rawValue : "width") is:")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            EntryField("Really", "", prompt: editor.units == .imperial ? "12'" : editor.units == .metric ? "4 m" : "2.5",
+                       parse: editor.units.parse, editor) { editor.rescaleDrawing(soSelectedIs: $0) }
+        }
+    }
+
+    /// Flat is a fine height for anything but a wall, door or window.
+    private func heightOrZero(_ text: String) -> Double? {
+        if let v = editor.units.parse(text) { return v }
+        let zero = Double(text.trimmingCharacters(in: CharacterSet(charactersIn: " '\"cm"))) == 0
+        return zero && !(editor.selected?.kind == .wall || editor.selected?.kind == .door) ? 0 : nil
+    }
+
+    private func length(_ title: String, _ value: Double, _ m: Measure) -> some View {
+        EntryField(title, editor.units.format(value), parse: editor.units.parse, editor) { editor.set(m, to: $0) }
+    }
+
+    private var actions: some View {
+        let shapes = editor.selectedShapes, settled = shapes.allSatisfy(\.settled), locked = editor.movable.isEmpty
+        let grouped = shapes.contains { $0.group != nil }
+        return HStack(spacing: 2) {
+            if shapes.contains(where: { $0.kind != .text }) {
+                icon(settled ? "checkmark.seal.fill" : "scribble", settled ? "Settled: make rough (S)" : "Rough: mark settled (S)") { editor.toggleSettled() }
+                let shown = shapes.allSatisfy { $0.labeled || $0.kind == .text }
+                icon(shown ? "ruler.fill" : "ruler", shown ? "Stop keeping sizes on show (I)" : "Keep sizes on show (I)") { editor.toggleLabels() }
+            }
+            icon(locked ? "lock.fill" : "lock.open", locked ? "Unlock (⌘L)" : "Lock (⌘L)") { editor.toggleLock() }
+            if shapes.count > 1 {
+                icon(grouped ? "rectangle.3.group.fill" : "rectangle.3.group", grouped ? "Ungroup (⇧⌘G)" : "Group (⌘G)") {
+                    grouped ? editor.ungroup() : editor.group()
+                }
+            }
+            icon("plus.square.on.square", "Duplicate (⌘D)") { editor.duplicate() }
+            icon("trash", "Delete") { editor.deleteSelection() }.disabled(locked)
+        }
+    }
+
+    private func icon(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {
+        Button { action(); editor.focusCanvas() } label: {
+            Image(systemName: symbol).frame(width: 30, height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help).accessibilityLabel(help)
+    }
+}
+
+private struct EntryField: View {
+    let title: String
+    let current: String
+    let prompt: String
+    let parse: (String) -> Double?
+    @ObservedObject var editor: Editor
+    let commit: (Double) -> Void
+    // Not @State: that needs a compiler plugin that only ships with full Xcode.
+    @StateObject private var entry = Entry()
+
+    private final class Entry: ObservableObject {
+        @Published var text = ""
+        @Published var bad = false
+    }
+
+    init(_ title: String, _ current: String, prompt: String = "", parse: @escaping (String) -> Double?, _ editor: Editor, commit: @escaping (Double) -> Void) {
+        (self.title, self.current, self.prompt, self.parse, self.editor, self.commit) = (title, current, prompt, parse, editor, commit)
+    }
+
+    var body: some View {
+        HStack {
+            Text(title).frame(width: 66, alignment: .leading)
+            TextField(title, text: $entry.text, prompt: Text(prompt))
+                .labelsHidden().textFieldStyle(.roundedBorder)
+                .foregroundStyle(entry.bad ? .red : .primary)
+                .onSubmit {
+                    guard let v = parse(entry.text) else { entry.bad = true; return }
+                    commit(v)
+                    entry.text = current
+                    editor.focusCanvas()
+                }
+        }
+        .onAppear { entry.text = current }
+        .onChange(of: current) { entry.text = current }
+        .onChange(of: entry.text) { entry.bad = false }
+    }
+}
+
+private extension View {
+    func panel() -> some View {
+        background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+    }
+}
