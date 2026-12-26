@@ -202,6 +202,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             var shape = Shape(kind, start, end)
             if kind == .rectangle && snapper.isometric { shape = Shape(polygon: Iso.box(from: start, to: end)) }
             if kind == .wall { shape.thickness = editor.setup.wallThickness }
+            if shape.hasStyle { shape.style = editor.lineStyle }
             shape.id = draftID
             editor.draft = shape
         case .opening: placeOpening(p)
@@ -415,14 +416,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         bounds.fill()
         r.drawPaper()
 
-        if let below = editor.floorBelow, let g = NSGraphicsContext.current?.cgContext {
-            g.saveGState()
-            g.setAlpha(0.22)
-            g.beginTransparencyLayer(auxiliaryInfo: nil)
-            r.draw(below, active: [])
-            g.endTransparencyLayer()
-            g.restoreGState()
-        }
+        if let below = editor.floorBelow { r.drawFaint(below) }
 
         var shown = editor.drawing, active = editor.selection
         if let d = editor.draft {

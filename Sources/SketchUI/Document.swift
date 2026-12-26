@@ -106,6 +106,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         _ = NSDocumentController.shared
         NSApp.mainMenu = makeMenu()
     }
+    public func applicationDidFinishLaunching(_ n: Notification) {
+        listener = Listener(path: Listener.standardPath) { ClaudeTools.answer($0, $1) }
+    }
+    private var listener: Listener?
+
     public func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func makeMenu() -> NSMenu {

@@ -13,23 +13,30 @@ enum Export {
             guard let r = Renderer.framing(faces, size: size, margin: 40, setup: editor.setup) else { return nil }
             return png(size) { r.draw(faces) }
         }
-        let d = editor.drawing
-        guard let (lo, hi) = d.extent else { return nil }
+        return plan(editor.drawing, setup: editor.setup, paper: paper)
+    }
+
+    /// PNG of one floor from above, with the floor below showing through if it is given. `sharpness` is pixels per point.
+    static func plan(_ d: Drawing, over below: Drawing? = nil, setup: Setup, paper: Bool, sharpness: Double = 2) -> Data? {
+        var all = d
+        all.shapes += below?.shapes ?? []
+        guard let (lo, hi) = all.extent else { return nil }
         let margin = 56.0, zoom = 1100 / max(hi.x - lo.x, hi.y - lo.y, 0.01)
         let size = CGSize(width: ((hi.x - lo.x) * zoom + 2 * margin).rounded(.up), height: ((hi.y - lo.y) * zoom + 2 * margin).rounded(.up))
-        let r = Renderer(zoom: zoom, origin: lo - Point(margin, margin) * (1 / zoom), size: size, setup: editor.setup)
-        return png(size) {
+        let r = Renderer(zoom: zoom, origin: lo - Point(margin, margin) * (1 / zoom), size: size, setup: setup)
+        return png(size, sharpness) {
             if paper { r.drawPaper() }
+            if let below { r.drawFaint(below) }
             r.draw(d, active: [])
             r.drawDimensions(d)
         }
     }
 
-    private static func png(_ size: CGSize, _ draw: () -> Void) -> Data? {
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
+    private static func png(_ size: CGSize, _ sharpness: Double = 2, _ draw: () -> Void) -> Data? {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * sharpness), pixelsHigh: Int(size.height * sharpness), bitsPerSample: 8, samplesPerPixel: 4,
                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
               let g = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else { return nil }
-        g.scaleBy(x: 2, y: 2)
+        g.scaleBy(x: sharpness, y: sharpness)
         paint(g, height: size.height) {
             NSColor.white.setFill()
             CGRect(origin: .zero, size: size).fill()

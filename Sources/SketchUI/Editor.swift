@@ -92,6 +92,8 @@ public final class Editor: ObservableObject {
             if tool != .tape { tape = nil }
         }
     }
+    /// What new lines and shapes are drawn with.
+    @Published var lineStyle = LineStyle.solid
     /// Settings of the current drawing.
     @Published var setup = Setup(.blank) {
         didSet { if setup != oldValue && !loading { changed(.changeDone) } }
@@ -270,12 +272,12 @@ public final class Editor: ObservableObject {
         (floor, selection, typing, polygon, tape) = (i, [], nil, [], nil)
     }
 
-    func addFloor(above: Bool) {
+    func addFloor(above: Bool, name given: String? = nil) {
         finishText()
         let before = Snapshot(floors: floors, floor: floor), at = above ? floors.count : 0
         let used = Set(floors.map(\.name))
-        let name = above ? (1...).lazy.map { "Floor \($0)" }.first { !used.contains($0) }!
-            : used.contains("Basement") ? "Lower \(floors.count)" : "Basement"
+        let name = given ?? (above ? (1...).lazy.map { "Floor \($0)" }.first { !used.contains($0) }!
+            : used.contains("Basement") ? "Lower \(floors.count)" : "Basement")
         floors.insert(Floor(name: name), at: at)
         record(before)
         (floor, selection, typing) = (at, [], nil)
@@ -357,6 +359,17 @@ public final class Editor: ObservableObject {
         edit { $0.update(selection) { $0.settled = settle } }
     }
 
+    /// The style shown in the panel: the selection's, if it all has one, or what new lines will get.
+    var shownStyle: LineStyle? {
+        let styles = Set(selectedShapes.filter(\.hasStyle).map(\.style))
+        return selection.isEmpty ? lineStyle : styles.count == 1 ? styles.first : nil
+    }
+
+    /// Restyles the selection, or with nothing selected, whatever is drawn next.
+    func setStyle(_ style: LineStyle) {
+        if selection.isEmpty { lineStyle = style } else { edit { $0.update(Set(selectedShapes.filter(\.hasStyle).map(\.id))) { $0.style = style } } }
+    }
+
     func toggleLabels() {
         let show = selectedShapes.contains { !$0.labeled && $0.kind != .text }
         edit { $0.update(selection) { $0.labeled = show && $0.kind != .text } }
@@ -430,7 +443,8 @@ public final class Editor: ObservableObject {
     // MARK: Polygons and text
 
     func finishPolygon() {
-        let s = Shape(polygon: polygon)
+        var s = Shape(polygon: polygon)
+        s.style = lineStyle
         polygon = []
         guard s.isDrawable else { return }
         edit { $0.add([s]) }

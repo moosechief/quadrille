@@ -64,6 +64,19 @@ struct Renderer {
         for s in d.shapes where s.kind == .text { drawText(s, color(s)) }
     }
 
+    /// The floor below, showing through.
+    func drawFaint(_ d: Drawing) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.setAlpha(0.22)
+        g.beginTransparencyLayer(auxiliaryInfo: nil)
+        var d = d
+        d.shapes.removeAll { $0.kind == .text }  // its words would run into this floor's
+        draw(d, active: [])
+        g.endTransparencyLayer()
+        g.restoreGState()
+    }
+
     /// Keeps drawing out of an area, for the rest of this graphics state.
     private func keepOut(_ corners: [CGPoint], within all: CGRect) {
         let hole = polygon(corners)
@@ -201,11 +214,23 @@ struct Renderer {
         return path
     }
 
+    /// Lengths of mark and gap, before the round ends add to each mark.
+    static func dash(_ style: LineStyle) -> [CGFloat]? {
+        switch style {
+        case .solid: nil
+        case .dashed: [8, 8]
+        case .dotted: [0.01, 7]
+        }
+    }
+
     /// Settled shapes get a clean outline; on rough ones every side is its own pencil line.
     private func stroke(_ s: Shape, _ color: NSColor, _ width: Double) {
         color.setStroke()
+        // Dashes are gone over once: two loose passes would fill in each other's gaps.
+        let passes = s.style == .solid ? 2 : 1
         func draw(_ path: NSBezierPath) {
-            path.lineWidth = width
+            path.lineWidth = s.style == .dotted ? width * 1.5 : width
+            if let dash = Self.dash(s.style) { path.setLineDash(dash, count: 2, phase: 0) }
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
             path.stroke()
@@ -214,12 +239,12 @@ struct Renderer {
         let loose = looseness(s)
         if s.kind == .ellipse {
             var r = Rough(s.id)
-            return draw(r.round(toScreen(s.center), s.width / 2 * zoom, s.depth / 2 * zoom, rotation: s.rotation, loose: loose))
+            return draw(r.round(toScreen(s.center), s.width / 2 * zoom, s.depth / 2 * zoom, rotation: s.rotation, loose: loose, passes: passes))
         }
         let p = s.corners.map(toScreen)
         for i in 0..<(s.isLinear ? 1 : p.count) {
             var r = Rough(s.id, pass: UInt64(10 + i))
-            draw(r.pencil(from: p[i], to: p[(i + 1) % p.count], loose: loose))
+            draw(r.pencil(from: p[i], to: p[(i + 1) % p.count], loose: loose, passes: passes))
         }
     }
 

@@ -10,6 +10,8 @@ struct ContentView: View {
             .overlay(alignment: .topLeading) {
                 if !editor.selection.isEmpty && editor.draft == nil {
                     SelectionPanel(editor: editor).padding(12).padding(.top, 52)
+                } else if [.line, .rectangle, .ellipse, .polygon].contains(editor.tool) {
+                    StylePicker(editor: editor).padding(6).panel().padding(12).padding(.top, 52)
                 }
             }
             .overlay(alignment: .bottomLeading) { paperBar.padding(12) }
@@ -176,6 +178,28 @@ private struct FloorList: View {
     }
 }
 
+/// Solid, dashed or dotted, for the selection or for what is drawn next.
+private struct StylePicker: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(LineStyle.allCases, id: \.self) { style in
+                let on = editor.shownStyle == style
+                Button { editor.setStyle(style); editor.focusCanvas() } label: {
+                    Path { $0.move(to: CGPoint(x: 6, y: 13)); $0.addLine(to: CGPoint(x: 38, y: 13)) }
+                        .stroke(style: StrokeStyle(lineWidth: style == .dotted ? 3 : 2, lineCap: .round, dash: (Renderer.dash(style) ?? []).map { $0 * 0.8 }))
+                        .frame(width: 44, height: 26)
+                        .background(on ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("\(style.rawValue.capitalized) line")
+                .accessibilityLabel("\(style.rawValue.capitalized) line").accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+}
+
 /// Appears only while something is selected.
 private struct SelectionPanel: View {
     @ObservedObject var editor: Editor
@@ -187,6 +211,7 @@ private struct SelectionPanel: View {
             } else {
                 Text("\(editor.selection.count) shapes").foregroundStyle(.secondary)
             }
+            if editor.selectedShapes.contains(where: \.hasStyle), !editor.movable.isEmpty { StylePicker(editor: editor) }
             actions
         }
         .frame(width: 196).padding(12).panel()

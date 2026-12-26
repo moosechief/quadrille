@@ -1,0 +1,297 @@
+import AppKit
+import SketchCore
+
+/// What Claude can do to an open drawing. The names and descriptions Claude sees are in QuadrilleClaude/main.swift.
+@MainActor
+enum ClaudeTools {
+    struct Answer {
+        var text = ""
+        var picture: Data?
+        var failed = false
+        static func problem(_ why: String) -> Answer { Answer(text: why, failed: true) }
+
+        /// A tool result as the Model Context Protocol writes it.
+        var json: [String: Any] {
+            var content: [[String: Any]] = [["type": "text", "text": text]]
+            if let picture { content.append(["type": "image", "data": picture.base64EncodedString(), "mimeType": "image/png"]) }
+            return ["content": content, "isError": failed]
+        }
+    }
+
+    private typealias Refusal = Drawing.Refusal
+
+    /// Nil means "not now": a mouse button is down, and changing the drawing would undo or be undone by the drag.
+    static func answer(_ tool: String, _ arguments: [String: Any]) -> Answer? {
+        if NSEvent.pressedMouseButtons != 0 { return nil }
+        let documents = NSApp.orderedDocuments.compactMap { $0 as? SketchDocument }
+        do {
+            if tool == "start_drawing" { return try start(arguments, documents) }
+            guard let front = documents.first else { throw Refusal("No drawing is open. Use start_drawing, or ask the person to open one.") }
+            let name = arguments["drawing"] as? String
+            guard let d = name == nil ? front : documents.first(where: { $0.displayName == name }) else {
+                throw Refusal("No open drawing is called \"\(name!)\". Open now: \(documents.map { "\"\($0.displayName ?? "")\"" }.joined(separator: ", ")).")
+            }
+            return try run(tool, arguments, on: d.editor, called: d.displayName)
+        } catch { return .problem(error.localizedDescription) }
+    }
+
+    private static func start(_ a: [String: Any], _ documents: [SketchDocument]) throws -> Answer {
+        var setup = Setup(.house)
+        if a["units"] as? String == "metric" { setup.units = .metric }
+        if let t = try length(a, "wall_thickness") { setup.wallThickness = t }
+        var d = documents.first { $0.editor.choosing != nil }
+        if d == nil {
+            d = try NSDocumentController.shared.openUntitledDocumentAndDisplay(true) as? SketchDocument
+        }
+        guard let d else { throw Refusal("Quadrille couldn't open a new drawing.") }
+        d.editor.start(setup)
+        return Answer(text: "Started a new drawing called \"\(d.displayName ?? "")\". It is open in front of the person.")
+    }
+
+    /// Runs one tool on one drawing. Each change is a single step for Undo, and a refused change leaves no trace.
+    static func run(_ tool: String, _ a: [String: Any], on editor: Editor, called name: String) throws -> Answer {
+        guard editor.choosing == nil else { throw Refusal("\"\(name)\" is still on its start screen. Use start_drawing to begin it.") }
+        let i = try floor(a["floor"], of: editor)
+        switch tool {
+        case "get_drawing":
+            return Answer(text: describe(editor, floor: i, called: name))
+        case "get_picture":
+            let below = i > 0 ? editor.floors[i - 1] : nil
+            guard let png = Export.plan(editor.floors[i].drawing, over: below?.drawing, setup: editor.setup, paper: true, sharpness: 1) else { throw Refusal("That floor is empty.") }
+            let faint = below.map { $0.drawing.shapes.isEmpty ? "" : " \($0.name), the floor below, shows through faintly." } ?? ""
+            return Answer(text: "\"\(name)\", \(editor.floors[i].name), seen from above. North is up." + faint, picture: png)
+        case "add_floor":
+            guard editor.setup.hasWalls else { throw Refusal("\"\(name)\" isn't a house drawing. Use start_drawing for a house.") }
+            let title = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if editor.floors.contains(where: { $0.name.caseInsensitiveCompare(title) == .orderedSame }) { throw Refusal("There is already a floor called \"\(title)\".") }
+            let place = a["position"] as? String ?? "above"
+            guard place == "above" || place == "below" else { throw Refusal("position has to be above or below.") }
+            editor.addFloor(above: place == "above", name: title.isEmpty ? nil : title)
+            return Answer(text: "Done.\n\n" + describe(editor, floor: editor.floor, called: name))
+        case "add_rooms", "add_openings", "move_wall", "remove":
+            guard editor.setup.hasWalls else { throw Refusal("\"\(name)\" isn't a house drawing, so it has no walls. Use start_drawing for a house.") }
+        default:
+            throw Refusal("Quadrille has no tool called \(tool).")
+        }
+        editor.finishText()  // words the person is still typing go in first
+        var d = editor.floors[i].drawing
+        let old = Set(d.shapes.map(\.id))
+        switch tool {
+        case "add_rooms": try each(a, "rooms") { try addRoom($0, to: &d, editor.setup, from: corner(for: i, of: editor)) }
+        case "add_openings": try each(a, "openings") { try addOpening($0, to: &d) }
+        case "move_wall": try moveWall(a, in: &d)
+        default: try remove(a, from: &d)
+        }
+        editor.go(to: i)  // so the person sees it happen
+        editor.edit { $0 = d }
+        editor.selection = editor.selection.filter { d[$0] != nil }
+        editor.typing = nil
+        if tool == "add_rooms", let (lo, hi) = d.bounds(of: Set(d.shapes.map(\.id)).subtracting(old)) {
+            let (p, q) = (editor.toScreen(lo), editor.toScreen(hi))
+            if p.x < 0 || p.y < 0 || q.x > editor.canvasSize.width || q.y > editor.canvasSize.height { editor.zoomToFit() }
+        }
+        return Answer(text: "Done.\n\n" + describe(editor, floor: i, called: name))
+    }
+
+    /// The floor asked for by name, or the one showing.
+    private static func floor(_ name: Any?, of editor: Editor) throws -> Int {
+        guard let name = name as? String else { return editor.floor }
+        guard let i = editor.floors.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+            throw Refusal("There is no floor called \"\(name)\". The floors are \(editor.floors.map { "\"\($0.name)\"" }.joined(separator: ", ")).")
+        }
+        return i
+    }
+
+    /// Where an empty floor's first room goes: the northwest corner of the nearest floor that has rooms, so the outside walls line up.
+    private static func corner(for i: Int, of editor: Editor) -> Point {
+        let near = editor.floors.indices.filter { $0 != i }.sorted { abs($0 - i) < abs($1 - i) }
+        for rooms in near.lazy.map({ editor.floors[$0].drawing.rooms }) where !rooms.isEmpty {
+            return Point(rooms.map(\.min.x).min()!, rooms.map(\.min.y).min()!)
+        }
+        return Point(0, 0)
+    }
+
+    private static func each(_ a: [String: Any], _ key: String, _ body: ([String: Any]) throws -> Void) throws {
+        guard let list = a[key] as? [[String: Any]], !list.isEmpty else { throw Refusal("Give a list of \(key).") }
+        for (i, item) in list.enumerated() {
+            do { try body(item) } catch {
+                let name = (item["name"] ?? item["room"]) as? String
+                throw Refusal("Nothing was changed. Number \(i + 1) in the list\(name.map { " (\($0))" } ?? ""): \(error.localizedDescription).")
+            }
+        }
+    }
+
+    // MARK: Reading what Claude sends
+
+    /// Lengths come as words with their unit, because a bare 12 could be feet or inches.
+    static func length(_ a: [String: Any], _ key: String, signed: Bool = false) throws -> Double? {
+        guard let raw = a[key], !(raw is NSNull) else { return nil }
+        var s = (raw as? String ?? "\(raw)").trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "−", with: "-")
+        if Double(s) == 0 { if signed { return 0 } else { throw Refusal("\(key) has to be more than zero") } }
+        let minus = signed && s.hasPrefix("-")
+        if minus { s.removeFirst() }
+        guard Double(s) == nil else { throw Refusal("\(key) needs a unit, such as \"12 ft\" or \"30 in\"") }
+        if signed, !s.contains(where: { "123456789".contains($0) }), s.contains("0") { return 0 }
+        guard let v = UnitSystem.imperial.parse(s), v < 12 * 5280 else { throw Refusal("\(key) \"\(s)\" isn't a length Quadrille can read; try \"12 ft 6 in\" or \"3.8 m\"") }
+        return minus ? -v : v
+    }
+
+    private static func needed(_ a: [String: Any], _ key: String) throws -> Double {
+        guard let v = try length(a, key) else { throw Refusal("\(key) is missing") }
+        return v
+    }
+
+    private static func room(_ name: Any?, in d: Drawing) throws -> Room {
+        guard let name = name as? String else { throw Refusal("the name of a room is missing") }
+        let all = d.rooms, found = all.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        guard let r = found.first else {
+            throw Refusal("there is no closed room called \"\(name)\"; the rooms are \(all.map { $0.name.isEmpty ? "(no name)" : $0.name }.joined(separator: ", "))")
+        }
+        guard found.count == 1 else { throw Refusal("more than one room is called \"\(name)\"") }
+        return r
+    }
+
+    private static func side(_ a: [String: Any]) throws -> Side {
+        guard let s = (a["side"] as? String).flatMap({ Side(rawValue: $0.lowercased()) }) else { throw Refusal("side has to be north, east, south or west") }
+        return s
+    }
+
+    // MARK: Changes
+
+    private static func addRoom(_ a: [String: Any], to d: inout Drawing, _ setup: Setup, from first: Point) throws {
+        guard let name = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { throw Refusal("the room needs a name") }
+        if d.rooms.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { throw Refusal("there is already a room called that") }
+        let (w, h) = (try needed(a, "width"), try needed(a, "depth"))
+        guard min(w, h) >= 12 else { throw Refusal("rooms have to be at least 1 ft each way") }
+        let corner: Point
+        if a["next_to"] is String {
+            let align = ["start": 0.0, "center": 0.5, "end": 1.0][a["align"] as? String ?? "start"]
+            guard let align else { throw Refusal("align has to be start, center or end") }
+            corner = try d.corner(beside: room(a["next_to"], in: d), side(a), align: align, shift: length(a, "shift", signed: true) ?? 0, width: w, depth: h)
+        } else if let x = try length(a, "x", signed: true), let y = try length(a, "y", signed: true) {
+            corner = Point(x, y)
+        } else if d.shapes.isEmpty {
+            corner = first
+        } else {
+            throw Refusal("say where it goes, with next_to and side, or with x and y")
+        }
+        try d.addRoom(at: corner, width: w, depth: h, thickness: setup.wallThickness)
+        d.add([label(name, in: corner, corner + Point(w, h))])
+    }
+
+    /// A room's name, in the middle, as large as fits up to a readable size.
+    private static func label(_ name: String, in lo: Point, _ hi: Point) -> Shape {
+        let m = NSAttributedString(string: name, attributes: [.font: Editor.font(100)]).size()
+        let size = min(10, (hi.x - lo.x) * 0.85 / m.width * 100, (hi.y - lo.y) * 0.5 / m.height * 100)
+        let s = Point(m.width, m.height) * (size / 100)
+        return Shape(text: name, at: (lo + hi - s) * 0.5, textSize: size, size: s)
+    }
+
+    private static func addOpening(_ a: [String: Any], to d: inout Drawing) throws {
+        guard let kind = (a["type"] as? String).flatMap(Shape.Kind.init), kind == .door || kind == .window else { throw Refusal("type has to be door or window") }
+        let r = try room(a["room"], in: d), other = try (a["to"] as? String).map { try room($0, in: d) }
+        try d.addOpening(kind, in: r, side(a), to: other, near: length(a, "from_corner", signed: true), width: length(a, "width") ?? (kind == .door ? 32 : 36),
+                         hingeAtEnd: a["hinge"] as? String == "end", opensOut: a["opens"] as? String == "out")
+    }
+
+    private static func moveWall(_ a: [String: Any], in d: inout Drawing) throws {
+        let r = try room(a["room"], in: d), s = try side(a)
+        guard let by = try length(a, "by", signed: true), by != 0 else { throw Refusal("by is missing") }
+        let before = d
+        try d.moveWall(s, of: r, by: by)
+        try keepSettled(before.shapes.filter { $0.kind == .wall && $0.settled && d[$0.id] != $0 }, a)
+    }
+
+    private static func remove(_ a: [String: Any], from d: inout Drawing) throws {
+        let ids = a["ids"] as? [String] ?? [], names = a["rooms"] as? [String] ?? []
+        guard !ids.isEmpty || !names.isEmpty else { throw Refusal("Give ids or rooms to remove.") }
+        var gone: [Shape] = []
+        for id in ids {
+            let match = d.shapes.filter { short($0) == id.lowercased() }
+            guard match.count == 1 else { throw Refusal("Nothing was removed. There is no single thing with the id \(id).") }
+            gone += match
+        }
+        let all = d.rooms
+        for name in names {
+            let r = try room(name, in: d)
+            gone += d.shapes.filter { $0.kind == .text && r.contains($0.center) }
+            // Walls another room also needs stay.
+            let own = Side.allCases.flatMap { s in d.face(s, of: r).map { d.walls(s, at: $0.at, from: $0.from, to: $0.to) } ?? [] }
+            gone += own.filter { w in
+                let u = (w.b - w.a) * (1 / w.length), n = Point(-u.y, u.x) * (w.thickness / 2 + 1)
+                return !stride(from: 1.0, to: w.length, by: 2).contains { t in
+                    [w.a + u * t + n, w.a + u * t - n].contains { p in
+                        !r.contains(p) && all.contains { $0.contains(p) && !names.map { $0.lowercased() }.contains($0.name.lowercased()) }
+                    }
+                }
+            }
+        }
+        if gone.contains(where: \.locked) { throw Refusal("Nothing was removed. The person locked part of that.") }
+        let removed = Set(gone.map(\.id))
+        try keepSettled(gone + d.shapes.filter { $0.settled && $0.host.map(removed.contains) ?? false }, a)
+        d.delete(removed)
+    }
+
+    /// Settled means the person has decided. Claude only changes that when they ask it to.
+    private static func keepSettled(_ touched: [Shape], _ a: [String: Any]) throws {
+        guard a["person_asked"] as? Bool != true, touched.contains(where: \.settled) else { return }
+        throw Refusal("Nothing was changed: that would change walls or openings the person has settled. Check with them first, then send person_asked: true.")
+    }
+
+    // MARK: Describing
+
+    static func short(_ s: Shape) -> String { String(s.id.uuidString.prefix(8)).lowercased() }
+
+    static func describe(_ editor: Editor, floor i: Int, called name: String) -> String {
+        let d = editor.floors[i].drawing, u = editor.units, rooms = d.rooms, settled = { (s: Shape) in (s.settled ? ", settled" : ", pencil") + (s.locked ? ", locked" : "") }
+        func size(_ v: Double) -> String { u.format(v) }
+        func place(_ v: Double) -> String { abs(v) < 0.03 ? "0" : (v < 0 ? "-" : "") + u.format(abs(v)) }
+        func at(_ p: Point) -> String { "(\(place(p.x)), \(place(p.y)))" }
+        func called(_ r: Room) -> String { r.name.isEmpty ? "unnamed room" : r.name }
+        func beyond(_ p: Point) -> String { rooms.first { $0.contains(p) }.map(called) ?? "outside" }
+
+        var out = ["Drawing \"\(name)\", floor \"\(editor.floors[i].name)\" (\(i + 1) of \(editor.floors.count), counting up)\(i == editor.floor ? "" : ", not the one showing"). x runs east, y runs south."]
+        var reached: Set<String> = []
+        let walls = d.shapes.filter { $0.kind == .wall && $0.length > 0 }, openings = d.shapes.filter(\.isOpening)
+        var openingLines: [String] = []
+        for o in openings {
+            guard o.length > 0 else { continue }
+            let v = (o.b - o.a) * (1 / o.length), n = Point(-v.y, v.x) * (o.thickness / 2 + 1)
+            let (left, right) = (beyond(o.center + n), beyond(o.center - n))
+            var line = "- \(o.kind.rawValue) \(short(o)): \(size(o.span)) wide, between \(left) and \(right), centered at \(at(o.center))"
+            if o.kind == .door {
+                reached.formUnion([left, right])
+                line += ", opens into \(o.swing & 2 == 0 ? left : right), hinge at \(at(o.swing & 1 == 0 ? o.a : o.b))"
+            }
+            openingLines.append(line + settled(o))
+        }
+        out.append("\nRooms, by clear inside size (east-west x north-south):" + (rooms.isEmpty ? " none" : ""))
+        for r in rooms {
+            let area = u == .metric ? String(format: "%.1f sq m", r.area / 1550.0031) : String(format: "%.0f sq ft", r.area / 144)
+            out.append("- \(called(r)): \(size(r.width)) x \(size(r.depth)), \(area), northwest inside corner \(at(r.min))"
+                + (r.isBox ? "" : ", not a plain rectangle, so the sizes are its widest") + (reached.contains(called(r)) ? "" : ", NO DOOR"))
+        }
+        out.append("\nWalls, by center line:" + (walls.isEmpty ? " none" : ""))
+        out += walls.map { "- wall \(short($0)): \(at($0.a)) to \(at($0.b)), \(size($0.thickness)) thick" + settled($0) }
+        out.append("\nDoors and windows:" + (openings.isEmpty ? " none" : ""))
+        out += openingLines
+        let rest = d.shapes.filter { $0.kind != .wall && !$0.isOpening }
+        if !rest.isEmpty { out.append("\nEverything else:") }
+        for s in rest {
+            let what = s.kind == .text ? "words \(short(s)) \"\(s.text)\"" : "\(s.style == .solid ? "" : s.style.rawValue + " ")\(s.kind.rawValue) \(short(s))"
+            switch s.kind {
+            case .line: out.append("- \(what): \(at(s.a)) to \(at(s.b))" + settled(s))
+            case .text: out.append("- \(what): centered at \(at(s.center)), in \(beyond(s.center))")
+            default:
+                let turned = abs(s.rotation) > 0.001 ? ", turned \(Int((s.rotation * 180 / .pi).rounded())) degrees" : ""
+                out.append("- \(what): \(size(s.width)) x \(size(s.depth)), centered at \(at(s.center)), in \(beyond(s.center))" + turned + settled(s))
+            }
+        }
+        if editor.floors.count > 1 { out.append("\nOther floors, top first, on the same x and y. Read one with its name for more:") }
+        for (j, f) in editor.floors.enumerated().reversed() where j != i {
+            let rooms = f.drawing.rooms.map { "\(called($0)) \(size($0.width)) x \(size($0.depth)) at \(at($0.min))" }
+            out.append("- \(f.name), \(j > i ? "above" : "below"): " + (rooms.isEmpty ? "no rooms" : rooms.joined(separator: "; ")))
+        }
+        return out.joined(separator: "\n")
+    }
+}

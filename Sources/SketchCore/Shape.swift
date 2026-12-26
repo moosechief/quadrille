@@ -24,6 +24,9 @@ public struct Point: Codable, Equatable {
     public func distance(toSegment a: Point, _ b: Point) -> Double { (self - nearest(onSegment: a, b)).length }
 }
 
+/// How the line of a shape is drawn. The names are written into files, so don't rename them.
+public enum LineStyle: String, Codable, CaseIterable { case solid, dashed, dotted }
+
 public struct Shape: Identifiable, Equatable {
     public enum Kind: String, Codable { case wall, line, rectangle, ellipse, polygon, text, door, window }
     public var id = UUID()
@@ -53,6 +56,8 @@ public struct Shape: Identifiable, Equatable {
     public var labeled = false
     /// Windows: height of the sill above the floor.
     public var lift = 0.0
+    /// Lines, boxes and polygons only.
+    public var style = LineStyle.solid
 
     public init(_ kind: Kind, _ a: Point, _ b: Point) {
         self.kind = kind
@@ -90,6 +95,7 @@ public struct Shape: Identifiable, Equatable {
     public var isLinear: Bool { kind == .wall || kind == .line }
     public var isOpening: Bool { kind == .door || kind == .window }
     public var isBox: Bool { kind == .rectangle || kind == .ellipse || kind == .text }
+    public var hasStyle: Bool { kind == .line || kind == .rectangle || kind == .ellipse || kind == .polygon }
     public var length: Double { (b - a).length }
     public var width: Double { isOpening ? span : b.x - a.x }
     public var depth: Double { b.y - a.y }
@@ -228,7 +234,7 @@ public struct Shape: Identifiable, Equatable {
 // Written by hand so that files saved before a field existed still open.
 extension Shape: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, kind, a, b, thickness, height, rotation, points, text, textSize, host, along, span, swing, group, locked, settled, labeled, lift
+        case id, kind, a, b, thickness, height, rotation, points, text, textSize, host, along, span, swing, group, locked, settled, labeled, lift, style
     }
 
     public init(from decoder: Decoder) throws {
@@ -253,5 +259,6 @@ extension Shape: Codable {
         settled = try value(.settled, false)
         labeled = try value(.labeled, false)
         lift = try value(.lift, kind == .window ? 32 : 0)
+        style = LineStyle(rawValue: try value(.style, "")) ?? .solid
     }
 }

@@ -52,6 +52,18 @@ House drawings use the keys above. Blank paper and drawings of small parts leave
 
 Drawings are `.quadrille` files: plain JSON, with every length in inches.
 
+## Using it with Claude
+
+Claude's Mac app can read and draw house plans in Quadrille while you edit the same drawing by hand.
+
+1. Run `./build.sh`, then open `build/Quadrille.app` once.
+2. Open `build/Quadrille.mcpb` with the Claude app and choose Install.
+3. Ask for something: "Start a house drawing with a 12 by 14 kitchen and a dining room to the east."
+
+Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, doors and windows.
+
+The connection stays on your Mac, but whatever Claude reads from a drawing becomes part of that chat.
+
 ## License
 
 [MIT](LICENSE)

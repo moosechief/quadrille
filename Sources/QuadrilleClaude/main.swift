@@ -1,0 +1,166 @@
+import Foundation
+
+// The Claude app starts this and talks to it with the Model Context Protocol: one line of JSON per message.
+// It answers questions about itself, and passes each tool call on to Quadrille, opening it if needed.
+
+func object(_ properties: [String: Any], _ required: [String] = []) -> [String: Any] {
+    ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
+}
+func text(_ about: String, _ choices: [String]? = nil) -> [String: Any] {
+    var t: [String: Any] = ["type": "string", "description": about]
+    if let choices { t["enum"] = choices }
+    return t
+}
+func list(_ items: [String: Any]) -> [String: Any] { ["type": "array", "items": items] }
+
+let sides = ["north", "east", "south", "west"]
+let drawing = text("Name of the open drawing to change, as get_drawing gives it.")
+let floor = text("Name of the floor. The one showing if left out.")
+let asked: [String: Any] = ["type": "boolean", "description": "Settled walls and openings are ones the person has decided on. Send true only if they asked for this change to them."]
+
+let tools: [[String: Any]] = [
+    ["name": "start_drawing", "title": "Start a house drawing",
+     "description": "Opens a new, empty house drawing in Quadrille. To work on a drawing that is already open, use get_drawing instead.",
+     "inputSchema": object(["units": text("Units shown in the drawing. Feet and inches if left out.", ["feet", "metric"]),
+                            "wall_thickness": text("Such as \"4.5 in\", which is the default.")]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "get_drawing", "title": "Read the drawing",
+     "description": "Reads one floor as text, with a summary of the other floors: every room with its clear inside size and position, walls, doors and windows with the rooms they join, and anything else drawn. The person edits the same drawing by hand, so read it again before relying on an earlier answer.",
+     "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."), "floor": floor]),
+     "annotations": ["readOnlyHint": true]],
+    ["name": "get_picture", "title": "Look at the drawing",
+     "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
+     "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."), "floor": floor]),
+     "annotations": ["readOnlyHint": true]],
+    ["name": "add_floor", "title": "Add a floor",
+     "description": "Adds an empty floor above or below all the others and shows it. Every floor uses the same x and y, so a room at the same position on two floors is directly above itself.",
+     "inputSchema": object(["drawing": drawing, "name": text("Such as \"Upstairs\". \"Floor 2\", \"Basement\" and so on if left out."),
+                            "position": text("Above if left out.", ["above", "below"])], ["drawing"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "add_rooms", "title": "Add rooms",
+     "description": "Adds rectangular rooms with walls and a name. Sizes are clear inside sizes, between the faces of the walls. Rooms placed with next_to share the wall between them. Rooms are added in order, so later ones can go next to earlier ones. All are added or none. They appear in pencil, meaning not decided yet.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "rooms": list(object([
+        "name": text("A name no other room has, such as \"Kitchen\" or \"Bedroom 2\"."),
+        "width": text("East-west inside size with its unit, such as \"12 ft\" or \"12 ft 6 in\"."),
+        "depth": text("North-south inside size with its unit."),
+        "next_to": text("A room to put this one against. The first room on an empty floor needs no position: it goes at the northwest corner of the nearest floor that has rooms."),
+        "side": text("Which side of the next_to room this one goes on.", sides),
+        "align": text("Along that side: start lines up the west or north corners, end the east or south ones. Start if left out.", ["start", "center", "end"]),
+        "shift": text("Slides it from there, east or south; negative for west or north. Such as \"2 ft\"."),
+        "x": text("Instead of next_to: position of the northwest inside corner, with its unit."),
+        "y": text("Goes with x. Larger is further south."),
+     ], ["name", "width", "depth"]))], ["drawing", "rooms"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "add_openings", "title": "Add doors and windows",
+     "description": "Puts doors and windows into the walls of rooms. All are added or none. To move one, remove it and add it again.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "openings": list(object([
+        "type": text("", ["door", "window"]),
+        "room": text("Room whose wall it goes in."),
+        "side": text("Which wall of that room.", sides),
+        "to": text("The room on the other side, if there is one. Keeps the opening within the wall the two share."),
+        "from_corner": text("Distance from the room's inside west corner (on north and south walls) or north corner (on east and west walls) to the near edge. Centered if left out."),
+        "width": text("With its unit. Doors are 32 in and windows 36 in if left out."),
+        "opens": text("Doors: into the named room, or out of it. In if left out.", ["in", "out"]),
+        "hinge": text("Doors: the hinge end; start is the west or north end. Start if left out.", ["start", "end"]),
+     ], ["type", "room", "side"]))], ["drawing", "openings"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "move_wall", "title": "Move a wall",
+     "description": "Slides one wall of a room to make the room bigger or smaller. The room on the other side gives up or gains that space.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "room": text("Room to change."), "side": text("Which wall of that room.", sides),
+                            "by": text("How far outward, with its unit; negative moves it inward and makes the room smaller."), "person_asked": asked], ["drawing", "room", "side", "by"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": true]],
+    ["name": "remove", "title": "Remove things",
+     "description": "Removes rooms by name, or single walls, doors, windows and other things by the id get_drawing gives. Walls a neighbouring room needs stay. Removing the wall between two rooms makes them one open space.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "rooms": list(text("Room name.")), "ids": list(text("An id from get_drawing.")), "person_asked": asked], ["drawing"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": true]],
+]
+
+let instructions = """
+Quadrille is a drawing app on this Mac for floor plans to scale. The person sees every change as you make it and can edit the same drawing by hand. \
+Read the drawing before changing it. After a set of changes, use get_picture to check the layout: that rooms connect, hallways work and doors have space. \
+A house with more than one floor needs a stairwell: make it a room at the same x, y and size on each floor it serves, and check that upper walls sit sensibly over lower ones. \
+Your additions are in pencil, meaning not decided; settled parts are the person's decisions. Undo in Quadrille takes back one of your calls at a time.
+"""
+
+// MARK: Reaching Quadrille
+
+let path = ProcessInfo.processInfo.environment["QUADRILLE_SOCKET"]
+    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Quadrille/claude.sock").path
+
+func connectOnce() -> Int32? {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8) + [0]
+    guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+    let s = socket(AF_UNIX, SOCK_STREAM, 0)
+    let ok = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    if ok == 0 { return s }
+    close(s)
+    return nil
+}
+
+func reach() -> Int32? {
+    if let s = connectOnce() { return s }
+    let open = Process()
+    open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    open.arguments = ["-b", "local.quadrille"]
+    (open.standardOutput, open.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice)
+    guard (try? open.run()) != nil else { return nil }
+    open.waitUntilExit()
+    guard open.terminationStatus == 0 else { return nil }
+    for _ in 0..<50 {
+        usleep(200_000)
+        if let s = connectOnce() { return s }
+    }
+    return nil
+}
+
+func call(_ tool: String, _ arguments: Any) -> [String: Any] {
+    func problem(_ why: String) -> [String: Any] { ["content": [["type": "text", "text": why]], "isError": true] }
+    guard let s = reach() else {
+        return problem("Couldn't reach Quadrille. If it is open, it may be an older copy: ask the person to quit it and open the newest one. If it isn't installed, it needs to be.")
+    }
+    defer { close(s) }
+    guard let request = try? JSONSerialization.data(withJSONObject: ["tool": tool, "arguments": arguments]) else { return problem("That request couldn't be sent.") }
+    let file = FileHandle(fileDescriptor: s, closeOnDealloc: false)
+    guard (try? file.write(contentsOf: request + [10])) != nil, let reply = try? file.readToEnd(),
+          let result = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any] else {
+        return problem("Quadrille closed before answering. Read the drawing to see whether the change was made.")
+    }
+    return result
+}
+
+// MARK: Answering Claude
+
+signal(SIGPIPE, SIG_IGN)
+
+func send(_ message: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: message.merging(["jsonrpc": "2.0"]) { a, _ in a }) else { return }
+    try? FileHandle.standardOutput.write(contentsOf: data + [10])
+}
+
+while let line = readLine() {
+    guard let m = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else {
+        if !line.isEmpty { send(["id": NSNull(), "error": ["code": -32700, "message": "Not JSON"]]) }
+        continue
+    }
+    guard let id = m["id"], let method = m["method"] as? String else { continue }  // a notification needs no answer
+    let p = m["params"] as? [String: Any] ?? [:]
+    switch method {
+    case "initialize":
+        let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
+        send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.6.0"], "instructions": instructions]])
+    case "ping": send(["id": id, "result": [String: Any]()])
+    case "tools/list": send(["id": id, "result": ["tools": tools]])
+    case "tools/call":
+        let name = p["name"] as? String ?? ""
+        if tools.contains(where: { $0["name"] as? String == name }) {
+            send(["id": id, "result": call(name, p["arguments"] ?? [String: Any]())])
+        } else {
+            send(["id": id, "error": ["code": -32602, "message": "No tool called \(name)"]])
+        }
+    default: send(["id": id, "error": ["code": -32601, "message": "Unknown method \(method)"]])
+    }
+}

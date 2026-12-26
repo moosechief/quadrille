@@ -163,9 +163,21 @@ public struct Drawing: Codable, Equatable {
             let along = (w.b - w.a) * (1 / w.length)
             delta = raw - along * raw.dot(along)
         }
+        // Sliding sideways, a wall leaves behind any wall that carries on in line with it, instead of tilting it.
+        let across = delta.length > 0 && !moving.isEmpty && moving.allSatisfy { abs((($0.b - $0.a)).dot(delta)) < 0.001 * $0.length * delta.length }
+        func inLine(_ s: Shape) -> Bool { across && s.length > 0 && abs((s.b - s.a).dot(delta)) < 0.001 * s.length * delta.length }
+        func goes(_ s: Shape, from p: Point, to far: Point) -> Bool {
+            guard follows(p, s.kind) else { return false }
+            guard across else { return true }
+            if inLine(s) { return false }
+            // Shortening this wall would open a gap at the corner of the one left behind, unless another fills it.
+            let corner = others.map { before.shapes[$0] }.filter { $0.id != s.id && $0.kind == s.kind && ($0.a.isNear(p) || $0.b.isNear(p)) }
+            return (far - p).dot(delta) <= 0 || !corner.contains(where: inLine)
+                || corner.contains { (($0.a.isNear(p) ? $0.b : $0.a) - p).dot(delta) < -0.001 }
+        }
         for i in others {
-            let kind = shapes[i].kind
-            let (a, b) = (follows(shapes[i].a, kind), follows(shapes[i].b, kind))
+            let s = before.shapes[i]
+            let (a, b) = (goes(s, from: s.a, to: s.b), goes(s, from: s.b, to: s.a))
             if a { shapes[i].a = shapes[i].a + delta }
             if b { shapes[i].b = shapes[i].b + delta }
         }

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds "build/Quadrille.app". Run ./build.sh, then open it from Finder.
+# Builds "build/Quadrille.app", and "build/Quadrille.mcpb", which connects it to the Claude app.
 set -e
 cd "${0:A:h}"
 swift build -c release
@@ -17,8 +17,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Quadrille</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.4</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.6</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>Quadrille Drawing</string>
@@ -51,5 +51,11 @@ fi
 codesign --force --sign - "$app"
 rm -rf "build/Quadrille.app"
 mv "$app" build/
-rmdir build/new
+mkdir build/new/server
+cp .build/release/QuadrilleClaude build/new/server/
+cp claude/manifest.json build/new/
+sips -s format png -Z 256 icon/AppIcon.icns --out build/new/icon.png >/dev/null
+rm -f build/Quadrille.mcpb
+(cd build/new && zip -qrX ../Quadrille.mcpb manifest.json icon.png server)
+rm -r build/new
 echo "Built $PWD/build/Quadrille.app"

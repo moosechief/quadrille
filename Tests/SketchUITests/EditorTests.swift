@@ -497,4 +497,48 @@ final class EditorTests {
         editor.zoom(by: 3, at: p)
         #expect(editor.toPaper(p).isNear(before))
     }
+
+    @Test func linesCanBeDashedOrDotted() throws {
+        editor.start(Setup(.blank))
+        editor.setStyle(.dashed)
+        drag(Point(0, 0), Point(72, 0))
+        let id = try #require(editor.drawing.shapes.first).id
+        #expect(editor.drawing[id]?.style == .dashed && editor.selection == [id] && editor.shownStyle == .dashed)
+        editor.setStyle(.dotted)  // changes the line, not what comes next
+        #expect(editor.drawing[id]?.style == .dotted && editor.lineStyle == .dashed)
+        editor.undo()
+        #expect(editor.drawing[id]?.style == .dashed)
+        #expect(try SketchFile(data: editor.file.data()).floors[0].drawing.shapes[0].style == .dashed)
+
+        // Both looks really have gaps, and a solid line doesn't.
+        var ink: [LineStyle: [Int]] = [:]
+        for style in LineStyle.allCases {
+            for settled in [false, true] {
+                var s = Shape(.line, Point(0, 0), Point(72, 0)), d = Drawing()
+                (s.style, s.settled) = (style, settled)
+                d.add([s])
+                let png = try #require(Export.plan(d, setup: editor.setup, paper: false, sharpness: 1)), rep = try #require(NSBitmapImageRep(data: png))
+                ink[style, default: []].append((100..<1100).filter { x in (0..<rep.pixelsHigh).contains { (rep.colorAt(x: x, y: $0)?.brightnessComponent ?? 1) < 0.6 } }.count)
+            }
+        }
+        #expect(ink[.solid]!.allSatisfy { $0 > 990 })
+        #expect(ink[.dashed]!.allSatisfy { $0 > 400 && $0 < 800 })
+        #expect(ink[.dotted]!.allSatisfy { $0 > 150 && $0 < 700 })
+
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+            for (i, style) in LineStyle.allCases.enumerated() {
+                for (j, settled) in [false, true].enumerated() {
+                    let x = Double(i) * 84, y = 24 + Double(j) * 60
+                    var new = [Shape(.line, Point(x, y), Point(x + 72, y)), Shape(.rectangle, Point(x, y + 8), Point(x + 30, y + 32)), Shape(.ellipse, Point(x + 40, y + 8), Point(x + 72, y + 32))]
+                    for k in new.indices { (new[k].style, new[k].settled) = (style, settled) }
+                    editor.edit { $0.add(new) }
+                }
+            }
+            editor.zoomToFit()
+            settle()
+            let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("styles.png"))
+        }
+    }
 }
