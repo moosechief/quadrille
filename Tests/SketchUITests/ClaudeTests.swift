@@ -115,6 +115,21 @@ struct ClaudeTests {
         if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("upstairs.png")) }
     }
 
+    @Test func stairsFitTheirRoomAndLandUpstairs() throws {
+        try run("add_rooms", ["rooms": [["name": "Hall", "width": "4 ft", "depth": "17 ft"]]])
+        try run("add_floor", ["name": "Upstairs"])
+        try run("add_rooms", ["rooms": [["name": "Landing", "width": "4 ft", "depth": "17 ft"]]])
+        let said = try run("add_stairs", ["floor": "Floor 1", "room": "Hall", "up": "north"])
+        #expect(said.contains("climbs 9' toward the north, from (2', 13' 11\") to (2', 3' 1\"), 3' wide, in Hall; 14 steps, 7 11/16\" high and 10\" deep; steps off into Landing on Upstairs"))
+        #expect(refusal("add_stairs", ["room": "Hall", "up": "north"]).contains("already stairs"))
+        #expect(refusal("add_stairs", ["room": "Hall", "up": "east"]).contains("Hall is 4' x 17'"))
+        let steep = try run("add_stairs", ["floor": "Upstairs", "room": "Landing", "up": "south", "run": "6 ft", "from_north": "0"])
+        #expect(steep.contains("TOO STEEP: needs 10' 10\" of length"))
+        editor.go(to: 0)
+        try run("remove", ["rooms": ["Hall"]])
+        #expect(editor.drawing.shapes.isEmpty)
+    }
+
     @Test func otherKindsOfDrawingAreLeftAlone() throws {
         editor.start(Setup(.circuit))
         #expect(refusal("add_rooms", ["rooms": [["name": "A", "width": "8 ft", "depth": "5 ft"]]]).contains("isn't a house"))
@@ -127,6 +142,8 @@ struct ClaudeTests {
         let rep = try #require(NSBitmapImageRep(data: png))
         #expect(max(rep.pixelsWide, rep.pixelsHigh) < 1500)
         if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude.png")) }
+        editor.setup.showSizes = true
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try Export.plan(editor.drawing, setup: editor.setup, paper: true, sharpness: 1)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("sizes.png")) }
     }
 
     /// The whole way: the real helper, a real socket, and an answer from this editor.
@@ -165,7 +182,7 @@ struct ClaudeTests {
         #expect(replies.compactMap { $0["id"] as? Int } == [1, 2, 3, 4, 5, 6])
         let results = replies.map { $0["result"] as? [String: Any] }
         #expect(results[0]?["protocolVersion"] as? String == "2025-06-18")
-        #expect((results[1]?["tools"] as? [Any])?.count == 8)
+        #expect((results[1]?["tools"] as? [Any])?.count == 9)
         #expect(results[2]?["isError"] as? Bool == false && editor.drawing.rooms.first?.name == "Den")
         #expect((results[3]?["content"] as? [[String: Any]])?.last?["mimeType"] as? String == "image/png")
         #expect(replies[4]["error"] != nil && replies[5]["error"] != nil)

@@ -35,7 +35,13 @@ struct Renderer {
             }
             stroke(s, color(s), 1.5)
         }
-        for s in d.shapes where s.kind == .line { stroke(s, color(s), 2) }
+        for s in d.shapes where s.kind == .stairs { drawStairs(s, color(s)) }
+        for s in d.shapes where s.kind == .line {
+            stroke(s, color(s), 2)
+            for (bit, tip, tail) in [(1, s.b, s.a), (2, s.a, s.b)] where s.heads & bit != 0 {
+                arrowhead(s, at: toScreen(tip), from: toScreen(tail), pass: UInt64(60 + bit * 2), 2)
+            }
+        }
 
         // Rough walls clear the paper first, so a settled wall keeps the corners they share. Then all settled
         // edges before all their fills, so joined walls read as one piece. Pencil goes on top.
@@ -99,7 +105,7 @@ struct Renderer {
         let small = switch s.kind {
         case .wall, .door, .window: s.thickness * zoom / 9
         case .line, .text: s.length * zoom / 40
-        case .rectangle, .ellipse, .polygon: min(abs(s.width), abs(s.depth)) * zoom / 25
+        case .rectangle, .ellipse, .polygon, .stairs: min(abs(s.width), abs(s.depth)) * zoom / 25
         }
         return min(1.5, max(0.5, small))
     }
@@ -246,6 +252,47 @@ struct Renderer {
             var r = Rough(s.id, pass: UInt64(10 + i))
             draw(r.pencil(from: p[i], to: p[(i + 1) % p.count], loose: loose, passes: passes))
         }
+    }
+
+    /// Two short strokes that meet at the tip. They keep their size on screen, and shrink only on a very short line.
+    private func arrowhead(_ s: Shape, at tip: CGPoint, from tail: CGPoint, pass: UInt64, _ width: Double) {
+        let d = tail - tip, l = hypot(d.x, d.y)
+        guard l > 0 else { return }
+        let size = min(14, l * 0.45)
+        for (i, turn) in [0.44, -0.44].enumerated() {
+            let end = CGPoint(x: tip.x + (d.x * cos(turn) - d.y * sin(turn)) / l * size, y: tip.y + (d.x * sin(turn) + d.y * cos(turn)) / l * size)
+            var r = Rough(s.id, pass: pass + UInt64(i))
+            let path = isRough(s) ? r.pencil(from: tip, to: end, loose: looseness(s), passes: 1) : polygon([tip, end], closed: false)
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            path.stroke()
+        }
+    }
+
+    /// The outline, a line for each step, and an arrow pointing up the stairs.
+    private func drawStairs(_ s: Shape, _ color: NSColor) {
+        guard s.isDrawable else { return }
+        stroke(s, color, 1.5)
+        func line(_ a: Point, _ b: Point, pass: Int, _ width: Double) {
+            var r = Rough(s.id, pass: UInt64(100 + pass))
+            let ends = [a, b].map(toScreen)
+            let path = isRough(s) ? r.pencil(from: ends[0], to: ends[1], loose: looseness(s), passes: 1) : polygon(ends, closed: false)
+            path.lineWidth = width
+            path.stroke()
+        }
+        let treads = s.risers - 1
+        color.withAlphaComponent(0.6).setStroke()
+        // Zoomed far out the steps would merge into a block.
+        if s.tread * zoom > 2.5 {
+            for i in 1..<max(treads, 2) where i < treads {
+                let (p, q) = s.across(Double(i) / Double(treads))
+                line(p, q, pass: i, 1)
+            }
+        }
+        color.setStroke()
+        let (foot, top) = (s.path(0.5 / Double(treads)), s.path(1 - 0.5 / Double(treads)))
+        line(foot, top, pass: 0, 1.5)
+        arrowhead(s, at: toScreen(top), from: toScreen(foot), pass: 90, 1.5)
     }
 
     func drawOpening(_ s: Shape, _ color: NSColor) {
@@ -398,7 +445,7 @@ struct Renderer {
         case .text: break
         case .wall, .line: side(s.a, s.b, text(.length, s.length), gap: past)
         case .door, .window: side(s.a, s.b, text(.width, s.span), gap: middle == nil ? past : -past)
-        case .rectangle, .ellipse:
+        case .rectangle, .ellipse, .stairs:
             let c = s.corners
             side(c[0], c[1], text(.width, s.width), gap: 18, inside: s.center)
             side(c[1], c[2], text(.depth, s.depth), gap: middle == nil ? 14 : 18, inside: s.center)
@@ -411,7 +458,7 @@ struct Renderer {
 
     func label(_ text: String, at p: CGPoint, beside: Bool, typing: Bool, color: NSColor? = nil, angle: Double = 0) {
         let s = NSAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: color == nil ? 13 : 11, weight: color == nil ? .semibold : .regular),
+            .font: Editor.font(color == nil ? 17 : 15),
             .foregroundColor: typing ? NSColor.white : color ?? accent,
         ])
         let size = s.size()

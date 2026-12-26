@@ -26,9 +26,14 @@ public final class SketchDocument: NSDocument {
 
     /// An old file is saved where it is, under its own name. Everything else becomes a .quadrille file.
     public override func writableTypes(for operation: NSDocument.SaveOperationType) -> [String] {
+        // With no type set yet, `fileType` asks this method what it could be, so don't ask it back.
+        guard !choosingType else { return [Self.fileType] }
+        choosingType = true
+        defer { choosingType = false }
         let inPlace = operation == .saveOperation || operation == .autosaveInPlaceOperation || operation == .autosaveElsewhereOperation
         return inPlace && fileType == Self.oldFileType ? [Self.oldFileType] : [Self.fileType]
     }
+    private var choosingType = false
 
     public override func makeWindowControllers() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),

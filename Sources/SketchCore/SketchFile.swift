@@ -9,13 +9,17 @@ public struct Floor: Codable, Equatable, Identifiable {
 
 /// What a .quadrille file holds: readable JSON, every length in inches.
 public struct SketchFile: Codable, Equatable {
-    public static let currentVersion = 1
-    public var version = currentVersion
+    /// Version 2 added stairs. A drawing without them is still written as version 1, so older copies can open it.
+    public static let currentVersion = 2
+    public var version = 1
     public var setup: Setup
     /// Lowest floor first.
     public var floors: [Floor]
 
-    public init(setup: Setup, floors: [Floor]) { (self.setup, self.floors) = (setup, floors) }
+    public init(setup: Setup, floors: [Floor]) {
+        (self.setup, self.floors) = (setup, floors)
+        if floors.contains(where: { $0.drawing.shapes.contains { $0.kind == .stairs } }) { version = 2 }
+    }
 
     public enum Problem: LocalizedError {
         case newerVersion, damaged

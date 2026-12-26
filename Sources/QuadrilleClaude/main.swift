@@ -64,6 +64,14 @@ let tools: [[String: Any]] = [
         "hinge": text("Doors: the hinge end; start is the west or north end. Start if left out.", ["start", "end"]),
      ], ["type", "room", "side"]))], ["drawing", "openings"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "add_stairs", "title": "Add stairs",
+     "description": "Puts one straight run of stairs in a room, going up to the floor above. Draw them only on the lower of the two floors. Quadrille works out the steps. The usual run is 3 ft wide and 10 ft 10 in long for a 9 ft climb, and people need about 3 ft of clear floor at each end.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "room": text("Room the stairs are in."), "up": text("The way someone walks when climbing.", sides),
+                            "width": text("With its unit. 3 ft if left out."), "run": text("Length along the floor, with its unit. As long as the steps need if left out."),
+                            "climb": text("From this floor to the one above, with its unit. 9 ft if left out."),
+                            "from_west": text("Distance from the room's inside west wall. Centered if left out."),
+                            "from_north": text("Distance from the room's inside north wall. Centered if left out.")], ["drawing", "room", "up"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "move_wall", "title": "Move a wall",
      "description": "Slides one wall of a room to make the room bigger or smaller. The room on the other side gives up or gains that space.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "room": text("Room to change."), "side": text("Which wall of that room.", sides),
@@ -78,7 +86,7 @@ let tools: [[String: Any]] = [
 let instructions = """
 Quadrille is a drawing app on this Mac for floor plans to scale. The person sees every change as you make it and can edit the same drawing by hand. \
 Read the drawing before changing it. After a set of changes, use get_picture to check the layout: that rooms connect, hallways work and doors have space. \
-A house with more than one floor needs a stairwell: make it a room at the same x, y and size on each floor it serves, and check that upper walls sit sensibly over lower ones. \
+A house with more than one floor needs stairs: draw them with add_stairs on the lower floor, keep a stairwell room or opening over them at the same x and y on the floor above, and check that they step off somewhere sensible. Check too that upper walls sit sensibly over lower ones. \
 Your additions are in pencil, meaning not decided; settled parts are the person's decisions. Undo in Quadrille takes back one of your calls at a time.
 """
 
@@ -151,7 +159,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.6.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.7.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

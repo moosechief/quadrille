@@ -93,6 +93,10 @@ public struct Solids {
             switch s.kind {
             case .wall: addWall(s, in: d, at: z)
             case .rectangle: prism(s.corners, from: z, to: z + s.height, s.id)
+            case .stairs:
+                // Floors are stacked by their walls, so stairs that climb through a floor's thickness stop at the top of the walls.
+                let walls = d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
+                addStairs(s, climb: walls > 0 ? min(walls, s.height) : s.height, at: z)
             case .polygon: prism(s.points, from: z, to: z + s.height, s.id)
             case .ellipse:
                 let loop = (0..<40).map { i -> Point in
@@ -109,6 +113,26 @@ public struct Solids {
                 }
             case .line, .text, .door, .window: break
             }
+        }
+    }
+
+    private mutating func addStairs(_ s: Shape, climb: Double, at z: Double) {
+        guard s.isDrawable, climb > 0 else { return }
+        let n = s.risers, step = climb / Double(n)
+        for i in 0..<(n - 1) {
+            let (p, q) = s.across(Double(i) / Double(n - 1)), (t, r) = s.across(Double(i + 1) / Double(n - 1))
+            let low = z + step * Double(i), top = low + step
+            face([Point3(p, low), Point3(q, low), Point3(q, top), Point3(p, top)], [true, true, true, true], s.id)
+            // Each side in two pieces, so the outline follows the steps.
+            let last = i == n - 2
+            if i > 0 {
+                face([Point3(q, z), Point3(r, z), Point3(r, low), Point3(q, low)], [true, last, false, false], s.id)
+                face([Point3(t, z), Point3(p, z), Point3(p, low), Point3(t, low)], [true, false, false, last], s.id)
+            }
+            face([Point3(q, low), Point3(r, low), Point3(r, top), Point3(q, top)], [i == 0, last, true, true], s.id)
+            face([Point3(t, low), Point3(p, low), Point3(p, top), Point3(t, top)], [i == 0, true, true, last], s.id)
+            face([p, q, r, t].map { Point3($0, top) }, [true, true, true, true], s.id)
+            if last { face([Point3(r, z), Point3(t, z), Point3(t, top), Point3(r, top)], [true, true, true, true], s.id) }
         }
     }
 

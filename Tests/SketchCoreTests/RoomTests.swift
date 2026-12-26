@@ -115,4 +115,21 @@ import Testing
         #expect(bent.rooms.count == 1 && !r.isBox && abs(r.width - 95.5) < 0.001)
         #expect(abs(r.area - (95.5 * 95.5 - 50 * 50)) < 0.001)
     }
+
+    @Test func stairsClimbTheRightWay() {
+        for (up, d) in [(Side.north, Point(0, -1)), (.east, Point(1, 0)), (.south, Point(0, 1)), (.west, Point(-1, 0))] {
+            var s = Shape.stairs(at: Point(0, 0), up: up)
+            #expect((s.path(1) - s.path(0)).isNear(d * 130) && s.run == 130 && s.risers == 14)
+            // Turning the box turns the climb with it, and every step is seen from some corner.
+            s.rotate(by: .pi / 2, around: s.center)
+            #expect((s.path(1) - s.path(0)).isNear(Point(-d.y, d.x) * 130))
+            var one = Drawing()
+            one.add([s])
+            for corner in 0..<4 {
+                let faces = Solids.picture(of: [one], corner: corner)
+                #expect(faces.flatMap(\.points).map(\.z).max()! < 108)
+                #expect(faces.count >= 13 * 2)
+            }
+        }
+    }
 }

@@ -68,7 +68,7 @@ enum ClaudeTools {
             guard place == "above" || place == "below" else { throw Refusal("position has to be above or below.") }
             editor.addFloor(above: place == "above", name: title.isEmpty ? nil : title)
             return Answer(text: "Done.\n\n" + describe(editor, floor: editor.floor, called: name))
-        case "add_rooms", "add_openings", "move_wall", "remove":
+        case "add_rooms", "add_openings", "add_stairs", "move_wall", "remove":
             guard editor.setup.hasWalls else { throw Refusal("\"\(name)\" isn't a house drawing, so it has no walls. Use start_drawing for a house.") }
         default:
             throw Refusal("Quadrille has no tool called \(tool).")
@@ -79,6 +79,7 @@ enum ClaudeTools {
         switch tool {
         case "add_rooms": try each(a, "rooms") { try addRoom($0, to: &d, editor.setup, from: corner(for: i, of: editor)) }
         case "add_openings": try each(a, "openings") { try addOpening($0, to: &d) }
+        case "add_stairs": try addStairs(a, to: &d)
         case "move_wall": try moveWall(a, in: &d)
         default: try remove(a, from: &d)
         }
@@ -181,9 +182,9 @@ enum ClaudeTools {
 
     /// A room's name, in the middle, as large as fits up to a readable size.
     private static func label(_ name: String, in lo: Point, _ hi: Point) -> Shape {
-        let m = NSAttributedString(string: name, attributes: [.font: Editor.font(100)]).size()
-        let size = min(10, (hi.x - lo.x) * 0.85 / m.width * 100, (hi.y - lo.y) * 0.5 / m.height * 100)
-        let s = Point(m.width, m.height) * (size / 100)
+        let m = Editor.measure(name, textSize: 100)
+        let size = min(10, (hi.x - lo.x) * 0.85 / m.x * 100, (hi.y - lo.y) * 0.5 / m.y * 100)
+        let s = m * (size / 100)
         return Shape(text: name, at: (lo + hi - s) * 0.5, textSize: size, size: s)
     }
 
@@ -192,6 +193,24 @@ enum ClaudeTools {
         let r = try room(a["room"], in: d), other = try (a["to"] as? String).map { try room($0, in: d) }
         try d.addOpening(kind, in: r, side(a), to: other, near: length(a, "from_corner", signed: true), width: length(a, "width") ?? (kind == .door ? 32 : 36),
                          hingeAtEnd: a["hinge"] as? String == "end", opensOut: a["opens"] as? String == "out")
+    }
+
+    private static func addStairs(_ a: [String: Any], to d: inout Drawing) throws {
+        let r = try room(a["room"], in: d)
+        guard let up = (a["up"] as? String).flatMap({ Side(rawValue: $0.lowercased()) }) else { throw Refusal("up has to be north, east, south or west") }
+        var s = Shape.stairs(at: r.min, width: try length(a, "width") ?? 36, run: try length(a, "run"), rise: try length(a, "climb") ?? Shape.usualRise, up: up)
+        let spare = Point(r.width - s.width, r.depth - s.depth)
+        guard spare.x > -0.01, spare.y > -0.01 else {
+            let u = UnitSystem.imperial
+            throw Refusal("Nothing was changed. Those stairs take \(u.format(s.width)) x \(u.format(s.depth)) (east-west x north-south), and \(r.name) is \(u.format(r.width)) x \(u.format(r.depth)).")
+        }
+        s.translate(Point(try length(a, "from_west", signed: true) ?? spare.x / 2, try length(a, "from_north", signed: true) ?? spare.y / 2))
+        let inset = [Point(1, 1), Point(-1, 1), Point(-1, -1), Point(1, -1)]
+        guard zip(s.corners, inset).allSatisfy({ Shape(polygon: r.inside).contains($0 + $1 * 0.02, slop: 0) }) else { throw Refusal("Nothing was changed. The stairs would run into the walls of \(r.name).") }
+        if d.shapes.contains(where: { $0.kind == .stairs && $0.a.x < s.b.x && $0.b.x > s.a.x && $0.a.y < s.b.y && $0.b.y > s.a.y }) {
+            throw Refusal("Nothing was changed. There are already stairs there.")
+        }
+        d.add([s])
     }
 
     private static func moveWall(_ a: [String: Any], in d: inout Drawing) throws {
@@ -214,7 +233,7 @@ enum ClaudeTools {
         let all = d.rooms
         for name in names {
             let r = try room(name, in: d)
-            gone += d.shapes.filter { $0.kind == .text && r.contains($0.center) }
+            gone += d.shapes.filter { ($0.kind == .text || $0.kind == .stairs) && r.contains($0.center) }
             // Walls another room also needs stay.
             let own = Side.allCases.flatMap { s in d.face(s, of: r).map { d.walls(s, at: $0.at, from: $0.from, to: $0.to) } ?? [] }
             gone += own.filter { w in
@@ -280,7 +299,20 @@ enum ClaudeTools {
         for s in rest {
             let what = s.kind == .text ? "words \(short(s)) \"\(s.text)\"" : "\(s.style == .solid ? "" : s.style.rawValue + " ")\(s.kind.rawValue) \(short(s))"
             switch s.kind {
-            case .line: out.append("- \(what): \(at(s.a)) to \(at(s.b))" + settled(s))
+            case .line:
+                let heads = ["", ", arrowhead at the second end", ", arrowhead at the first end", ", arrowheads at both ends"][s.heads & 3]
+                out.append("- \(what): \(at(s.a)) to \(at(s.b))" + heads + settled(s))
+            case .stairs:
+                let (foot, top) = (s.path(0), s.path(1)), way = top - foot
+                let toward = abs(way.x) > abs(way.y) ? (way.x > 0 ? "east" : "west") : (way.y > 0 ? "south" : "north")
+                var line = "- \(what): climbs \(size(s.height)) toward the \(toward), from \(at(foot)) to \(at(top)), \(size(s.up == .east || s.up == .west ? s.depth : s.width)) wide, in \(beyond(s.center)); \(s.risers) steps, \(size(s.stepHeight)) high and \(size(s.tread)) deep"
+                if s.tread < Shape.shortestTread - 0.01 { line += " (TOO STEEP: needs \(size(Double(s.risers - 1) * Shape.shortestTread)) of length)" }
+                if i + 1 < editor.floors.count, way.length > 0 {
+                    let landing = top + way * (12 / way.length)
+                    let room = editor.floors[i + 1].drawing.rooms.first { $0.contains(landing) }.map(called)
+                    line += "; steps off into \(room ?? "NO ROOM") on \(editor.floors[i + 1].name)"
+                }
+                out.append(line + settled(s))
             case .text: out.append("- \(what): centered at \(at(s.center)), in \(beyond(s.center))")
             default:
                 let turned = abs(s.rotation) > 0.001 ? ", turned \(Int((s.rotation * 180 / .pi).rounded())) degrees" : ""

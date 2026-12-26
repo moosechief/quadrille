@@ -8,6 +8,7 @@ rm -rf build/new
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Quadrille "$app/Contents/MacOS/Quadrille"
 cp icon/AppIcon.icns "$app/Contents/Resources/"  # made by icon/compile.sh
+cp fonts/ArchitectsDaughter-Regular.ttf fonts/OFL.txt "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -17,8 +18,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Quadrille</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.6</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.7</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>Quadrille Drawing</string>

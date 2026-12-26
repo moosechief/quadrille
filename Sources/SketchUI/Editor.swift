@@ -5,14 +5,14 @@ typealias Shape = SketchCore.Shape
 typealias Point = SketchCore.Point
 
 public enum Tool: String, CaseIterable {
-    case select, hand, wall, door, window, line, rectangle, ellipse, polygon, text, tape
+    case select, hand, wall, door, window, stairs, line, rectangle, ellipse, polygon, text, tape
     case resistor, capacitor, diode, battery, toggle, ground
 
     /// The toolbar for each kind of drawing. Blank paper gets only lines and basic shapes.
     static func all(for project: Setup.Project) -> [Tool] {
         switch project {
         case .blank: [.select, .hand, .line, .rectangle, .ellipse, .polygon, .text, .tape]
-        case .house: [.select, .hand, .wall, .door, .window, .line, .rectangle, .ellipse, .polygon, .text, .tape]
+        case .house: [.select, .hand, .wall, .door, .window, .stairs, .line, .rectangle, .ellipse, .polygon, .text, .tape]
         case .circuit: [.select, .hand, .line, .resistor, .capacitor, .diode, .battery, .toggle, .ground, .rectangle, .ellipse, .text, .tape]
         case .parts: [.select, .hand, .tape, .line, .rectangle, .ellipse, .polygon, .text]
         }
@@ -36,6 +36,7 @@ public enum Tool: String, CaseIterable {
         case .wall: "W"
         case .door: "D"
         case .window: "N"
+        case .stairs: "U"
         case .line: project == .circuit ? "W" : "L"
         case .rectangle: project == .circuit ? "B" : "R"
         case .ellipse: "O"
@@ -58,6 +59,7 @@ public enum Tool: String, CaseIterable {
         case .line: "line.diagonal"
         case .door: "door.left.hand.open"
         case .window: "window.vertical.closed"
+        case .stairs: "stairs"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
         case .polygon: "hexagon"
@@ -94,6 +96,7 @@ public final class Editor: ObservableObject {
     }
     /// What new lines and shapes are drawn with.
     @Published var lineStyle = LineStyle.solid
+    @Published var lineHeads = 0
     /// Settings of the current drawing.
     @Published var setup = Setup(.blank) {
         didSet { if setup != oldValue && !loading { changed(.changeDone) } }
@@ -188,6 +191,13 @@ public final class Editor: ObservableObject {
         setup = file.setup
         loading = false
         (floors, floor, choosing) = (file.floors, 0, nil)
+        // Words saved when the lettering was different: fit their boxes to it, around the same middle.
+        for i in floors.indices {
+            floors[i].drawing.update(Set(floors[i].drawing.shapes.filter { $0.kind == .text }.map(\.id))) {
+                let size = Self.measure($0.text, textSize: $0.textSize), c = $0.center
+                ($0.a, $0.b) = (c - size * 0.5, c + size * 0.5)
+            }
+        }
         (undoStack, redoStack, selection, typing, draft, placing) = ([], [], [], nil, nil, [])
         tool = .select
         if canvasSize == .zero { fitWhenShown = true } else { zoomToFit() }
@@ -370,6 +380,18 @@ public final class Editor: ObservableObject {
         if selection.isEmpty { lineStyle = style } else { edit { $0.update(Set(selectedShapes.filter(\.hasStyle).map(\.id))) { $0.style = style } } }
     }
 
+    /// Which ends have arrowheads: on the selected lines, or on what will be drawn next.
+    var shownHeads: Int {
+        let lines = selectedShapes.filter { $0.kind == .line }
+        return selection.isEmpty ? lineHeads : lines.reduce(3) { $0 & $1.heads }
+    }
+
+    func toggleHead(_ bit: Int) {
+        if selection.isEmpty { return lineHeads ^= bit }
+        let on = shownHeads & bit == 0
+        edit { $0.update(Set(selectedShapes.filter { $0.kind == .line }.map(\.id))) { $0.heads = on ? $0.heads | bit : $0.heads & ~bit } }
+    }
+
     func toggleLabels() {
         let show = selectedShapes.contains { !$0.labeled && $0.kind != .text }
         edit { $0.update(selection) { $0.labeled = show && $0.kind != .text } }
@@ -452,13 +474,29 @@ public final class Editor: ObservableObject {
         selection = [s.id]
     }
 
-    nonisolated static func font(_ size: Double) -> NSFont { .systemFont(ofSize: size) }
+    /// The handwriting for everything written on the drawing.
+    nonisolated static func font(_ size: Double) -> NSFont {
+        hand.map { CTFontCreateWithFontDescriptor($0, size, nil) as NSFont } ?? .systemFont(ofSize: size)
+    }
+
+    nonisolated private static let hand: CTFontDescriptor? = {
+        var file = Bundle.main.url(forResource: "ArchitectsDaughter-Regular", withExtension: "ttf")
+        #if DEBUG
+        // Tests run outside the app, so they take it from the project.
+        file = file ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../fonts/ArchitectsDaughter-Regular.ttf").standardizedFileURL
+        #endif
+        return file.flatMap { (CTFontManagerCreateFontDescriptorsFromURL($0 as CFURL) as? [CTFontDescriptor])?.first }
+    }()
+
+    nonisolated static func measure(_ words: String, textSize: Double) -> Point {
+        let m = NSAttributedString(string: words, attributes: [.font: font(100)]).size()
+        return Point(m.width * textSize / 100, m.height * textSize / 100)
+    }
 
     /// Adds words at `p`, or changes the words of `existing`. Empty words delete it.
     func setText(_ words: String, at p: Point, textSize: Double, existing: UUID?) {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        let m = NSAttributedString(string: words, attributes: [.font: Self.font(100)]).size()
-        let size = Point(m.width * textSize / 100, m.height * textSize / 100)
+        let size = Self.measure(words, textSize: textSize)
         if let id = existing {
             if words.isEmpty { return edit { $0.delete([id]) } }
             edit {

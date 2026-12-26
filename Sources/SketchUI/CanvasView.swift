@@ -104,7 +104,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             editor.selection = []
             editor.tape = nil
             drag = .tape(start)
-        case .wall, .line, .rectangle, .ellipse:
+        case .wall, .line, .rectangle, .ellipse, .stairs:
             editor.selection = []
             drag = .draw(snapped(p))
         case .door, .window:
@@ -203,6 +203,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             if kind == .rectangle && snapper.isometric { shape = Shape(polygon: Iso.box(from: start, to: end)) }
             if kind == .wall { shape.thickness = editor.setup.wallThickness }
             if shape.hasStyle { shape.style = editor.lineStyle }
+            if kind == .line { shape.heads = editor.lineHeads }
+            if kind == .stairs {
+                // Up is the way the pointer went, along the longer side.
+                let d = end - start
+                shape.height = Shape.usualRise
+                shape.up = abs(d.x) > abs(d.y) ? (d.x > 0 ? .east : .west) : (d.y > 0 ? .south : .north)
+            }
             shape.id = draftID
             editor.draft = shape
         case .opening: placeOpening(p)
@@ -241,6 +248,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     override func mouseUp(with e: NSEvent) {
         switch drag {
         case .draw, .opening:
+            // A click is enough for stairs of the usual size.
+            if case .draw(let start) = drag, editor.tool == .stairs, editor.draft.map({ max($0.width, $0.depth) * editor.zoom < 8 }) ?? true { editor.draft = .stairs(at: start, up: .north) }
             if let s = editor.draft, s.isDrawable {
                 editor.edit { $0.add([s]) }
                 editor.selection = [s.id]

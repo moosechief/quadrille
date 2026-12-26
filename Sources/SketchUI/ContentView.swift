@@ -11,7 +11,7 @@ struct ContentView: View {
                 if !editor.selection.isEmpty && editor.draft == nil {
                     SelectionPanel(editor: editor).padding(12).padding(.top, 52)
                 } else if [.line, .rectangle, .ellipse, .polygon].contains(editor.tool) {
-                    StylePicker(editor: editor).padding(6).panel().padding(12).padding(.top, 52)
+                    LineOptions(editor: editor, heads: editor.tool == .line).padding(6).panel().padding(12).padding(.top, 52)
                 }
             }
             .overlay(alignment: .bottomLeading) { paperBar.padding(12) }
@@ -39,6 +39,7 @@ struct ContentView: View {
         case .line where editor.setup.project == .circuit: return "Drag to draw a wire, or pick a part above."
         case .resistor, .capacitor, .diode, .battery, .toggle, .ground: return "Click to place a \(name). Drag to choose which way it points."
         case .wall, .line: return "Drag to draw a \(editor.tool.rawValue). Then type its size, like \(example), and press Return."
+        case .stairs: return "Click for stairs of the usual size, or drag from the bottom step to the top one."
         case .rectangle, .ellipse: return "Drag to draw. Then type its width, press Tab, and type its depth."
         case .polygon: return "Click each corner. Click the first one again to finish."
         case .text: return nil
@@ -178,9 +179,10 @@ private struct FloorList: View {
     }
 }
 
-/// Solid, dashed or dotted, for the selection or for what is drawn next.
-private struct StylePicker: View {
+/// Solid, dashed or dotted, and arrowheads, for the selection or for what is drawn next.
+private struct LineOptions: View {
     @ObservedObject var editor: Editor
+    let heads: Bool
 
     var body: some View {
         HStack(spacing: 2) {
@@ -196,7 +198,25 @@ private struct StylePicker: View {
                 .buttonStyle(.plain).help("\(style.rawValue.capitalized) line")
                 .accessibilityLabel("\(style.rawValue.capitalized) line").accessibilityAddTraits(on ? .isSelected : [])
             }
+            if heads {
+                Divider().frame(height: 18)
+                head(2, "arrow.left", "Arrowhead where the line starts")
+                head(1, "arrow.right", "Arrowhead where the line ends")
+            }
         }
+    }
+
+    private func head(_ bit: Int, _ symbol: String, _ help: String) -> some View {
+        let on = editor.shownHeads & bit != 0
+        // Turned the way the selected line runs, so it is plain which end is which.
+        let run = editor.selected.map { $0.b - $0.a } ?? Point(1, 0)
+        return Button { editor.toggleHead(bit); editor.focusCanvas() } label: {
+            Image(systemName: symbol).rotationEffect(.radians(atan2(run.y, run.x)))
+                .frame(width: 26, height: 26)
+                .background(on ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -211,7 +231,9 @@ private struct SelectionPanel: View {
             } else {
                 Text("\(editor.selection.count) shapes").foregroundStyle(.secondary)
             }
-            if editor.selectedShapes.contains(where: \.hasStyle), !editor.movable.isEmpty { StylePicker(editor: editor) }
+            if editor.selectedShapes.contains(where: \.hasStyle), !editor.movable.isEmpty {
+                LineOptions(editor: editor, heads: editor.selectedShapes.contains { $0.kind == .line })
+            }
             actions
         }
         .frame(width: 196).padding(12).panel()
@@ -226,7 +248,7 @@ private struct SelectionPanel: View {
         if s.isBox || s.kind == .polygon || s.isOpening { length("Width", s.width, .width) }
         if s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
         if s.kind != .text {
-            EntryField("Height", editor.units.format(s.height), parse: heightOrZero, editor) { v in
+            EntryField(s.kind == .stairs ? "Climb" : "Height", editor.units.format(s.height), parse: heightOrZero, editor) { v in
                 editor.edit { $0.update([s.id]) { $0.height = v } }
             }
         }
@@ -240,6 +262,12 @@ private struct SelectionPanel: View {
                        parse: { Double($0.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)) }, editor) { degrees in
                 editor.edit { $0.rotate([s.id], by: degrees * .pi / 180 - s.rotation, around: s.center) }
             }
+        }
+        if s.kind == .stairs {
+            Text("\(s.risers) steps, \(editor.units.format(s.stepHeight)) high and \(editor.units.format(s.tread)) deep."
+                + (s.tread < Shape.shortestTread - 0.01 ? " That's steep: house stairs are usually at least \(editor.units.format(Shape.shortestTread)) deep, so \(editor.units.format(Double(s.risers - 1) * Shape.shortestTread)) long." : ""))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Flip Direction") { editor.edit { $0.update([s.id]) { $0.swing ^= 2 } } }.controlSize(.small)
         }
         if s.kind == .door {
             HStack {
@@ -256,11 +284,11 @@ private struct SelectionPanel: View {
         }
     }
 
-    /// Flat is a fine height for anything but a wall, door or window.
+    /// Flat is a fine height for most things, but not for a wall, door or stairs.
     private func heightOrZero(_ text: String) -> Double? {
         if let v = editor.units.parse(text) { return v }
         let zero = Double(text.trimmingCharacters(in: CharacterSet(charactersIn: " '\"cm"))) == 0
-        return zero && !(editor.selected?.kind == .wall || editor.selected?.kind == .door) ? 0 : nil
+        return zero && ![.wall, .door, .stairs].contains(editor.selected?.kind) ? 0 : nil
     }
 
     private func length(_ title: String, _ value: Double, _ m: Measure) -> some View {

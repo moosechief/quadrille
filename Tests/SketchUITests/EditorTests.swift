@@ -541,4 +541,88 @@ final class EditorTests {
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("styles.png"))
         }
     }
+
+    @Test func linesCanHaveArrowheads() throws {
+        editor.start(Setup(.blank))
+        editor.toggleHead(1)
+        drag(Point(0, 0), Point(72, 0))
+        #expect(editor.selected?.heads == 1)
+        editor.toggleHead(2)
+        #expect(editor.selected?.heads == 3 && editor.lineHeads == 1)
+        editor.toggleHead(1)
+        #expect(editor.selected?.heads == 2)
+        #expect(try SketchFile(data: editor.file.data()).floors[0].drawing.shapes[0].heads == 2)
+    }
+
+    @Test func stairsAreDrawnByDraggingOrClicking() throws {
+        editor.tool = .stairs
+        drag(Point(0, 120), Point(36, 0))
+        var s = try #require(editor.selected)
+        #expect(s.kind == .stairs && s.up == .north && s.risers == 14 && s.path(1).y == 0)
+        editor.edit { $0.update([s.id]) { $0.swing ^= 2 } }
+        #expect(editor.selected?.up == .south)
+        editor.selection = []
+        editor.tool = .stairs
+        drag(Point(60, 0), Point(60, 0))
+        s = try #require(editor.selected)
+        #expect(s.width == 36 && s.depth == 130 && s.tread == 10 && editor.tool == .select)
+        // Only a drawing with stairs needs a newer copy of the app.
+        #expect(editor.file.version == 2)
+        editor.selectAll()
+        editor.deleteSelection()
+        #expect(editor.file.version == 1)
+
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+            func shot(_ name: String) throws {
+                settle()
+                let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+            var new: [SketchCore.Shape] = []
+            for (i, up) in Side.allCases.enumerated() {
+                var a = Shape.stairs(at: Point(Double(i % 2) * 170, Double(i / 2) * 170), up: up)
+                a.settled = i % 2 == 1
+                new.append(a)
+            }
+            for i in 0..<4 {
+                var l = Shape(.line, Point(330, Double(i) * 50 + 20), Point(430, Double(i) * 50))
+                (l.heads, l.settled, l.style) = (i % 3 + 1, i > 1, i == 3 ? .dashed : .solid)
+                new.append(l)
+            }
+            editor.edit { $0.add(new) }
+            editor.zoomToFit()
+            editor.selection = [new[0].id]
+            try shot("stairs.png")
+            var house = Drawing()
+            try house.addRoom(at: Point(0, 0), width: 144, depth: 204, thickness: 4.5)
+            house.add([.stairs(at: Point(12, 36), up: .north), .stairs(at: Point(100, 20), up: .south)])
+            editor.edit { $0 = house }
+            editor.togglePeek()
+            try shot("stairs34.png")
+            editor.peek = Editor.Peek(corner: 2)
+            try shot("stairs34b.png")
+        }
+    }
+
+    @Test func wordsAreHandwrittenAndOldOnesStillFit() throws {
+        #expect(Editor.font(12).familyName == "Architects Daughter")
+        // A file whose words were measured in another font.
+        var old = Floor(name: "Floor 1")
+        old.drawing.add([Shape(text: "Kitchen", at: Point(10, 10), textSize: 10, size: Point(90, 4))])
+        let middle = old.drawing.shapes[0].center
+        editor.load(SketchFile(setup: Setup(.house), floors: [old]))
+        let s = editor.drawing.shapes[0], size = Editor.measure("Kitchen", textSize: 10)
+        #expect(s.center.isNear(middle) && abs(s.width - size.x) < 0.001 && abs(s.depth - size.y) < 0.001)
+    }
+
+    /// This once called itself forever, and crashed when a drawing with no type yet was autosaved.
+    @Test func aDrawingWithNoTypeYetCanBeSaved() {
+        let d = SketchDocument()
+        #expect(d.fileType == SketchDocument.fileType)
+        #expect(d.writableTypes(for: .autosaveElsewhereOperation) == [SketchDocument.fileType])
+        d.fileType = SketchDocument.oldFileType
+        #expect(d.writableTypes(for: .saveOperation) == [SketchDocument.oldFileType])
+        #expect(d.writableTypes(for: .saveAsOperation) == [SketchDocument.fileType])
+    }
 }

@@ -38,8 +38,9 @@ Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`
 | `P` | Polygon | `⌘3` | 3/4 view |
 | `T` | Text | `⇧⌘C` | Copy as picture |
 | `M` | Tape measure | `⌘P` | PDF to scale |
+| `U` | Stairs | | |
 
-House drawings use the keys above. Blank paper and drawings of small parts leave out walls, doors and windows. Circuits have their own set:
+House drawings use the keys above. Blank paper and drawings of small parts leave out walls, doors, windows and stairs. Circuits have their own set:
 
 | Key | Tool | Key | Tool |
 | --- | --- | --- | --- |
@@ -60,10 +61,12 @@ Claude's Mac app can read and draw house plans in Quadrille while you edit the s
 2. Open `build/Quadrille.mcpb` with the Claude app and choose Install.
 3. Ask for something: "Start a house drawing with a 12 by 14 kitchen and a dining room to the east."
 
-Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, doors and windows.
+Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, doors, windows and stairs.
 
 The connection stays on your Mac, but whatever Claude reads from a drawing becomes part of that chat.
 
 ## License
 
 [MIT](LICENSE)
+
+The handwriting is [Architects Daughter](https://fonts.google.com/specimen/Architects+Daughter) by Kimberly Geswein, under the SIL Open Font License (`fonts/OFL.txt`).
