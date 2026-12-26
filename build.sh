@@ -5,8 +5,9 @@ cd "${0:A:h}"
 swift build -c release
 app="build/new/Quadrille.app"  # built aside, so a copy that is running is left alone
 rm -rf build/new
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/Quadrille "$app/Contents/MacOS/Quadrille"
+cp icon/AppIcon.icns "$app/Contents/Resources/"  # made by icon/compile.sh
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -14,6 +15,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleName</key><string>Quadrille</string>
 <key>CFBundleIdentifier</key><string>local.quadrille</string>
 <key>CFBundleExecutable</key><string>Quadrille</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.4</string>
 <key>CFBundleVersion</key><string>4</string>
@@ -42,6 +44,10 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
+if [[ -f icon/Assets.car ]]; then  # the light and dark versions
+  cp icon/Assets.car "$app/Contents/Resources/"
+  plutil -insert CFBundleIconName -string AppIcon "$app/Contents/Info.plist"
+fi
 codesign --force --sign - "$app"
 rm -rf "build/Quadrille.app"
 mv "$app" build/
