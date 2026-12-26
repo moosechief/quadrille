@@ -19,6 +19,7 @@ final class EditorTests {
         window.contentView = NSHostingView(rootView: ContentView(editor: editor))
         settle()
         canvas = try #require(find(in: window.contentView!))
+        editor.start(Setup(.house))
     }
 
     private func settle() {
@@ -80,6 +81,63 @@ final class EditorTests {
         }
     }
 
+    /// Stretching a pencil line a little may only move it a little, or it would wiggle while being drawn.
+    @Test func pencilLinesHoldTheirShapeAsTheyGrow() {
+        func line(_ length: Double) -> [CGPoint] {
+            var r = Rough(UUID(uuidString: "6BA7B810-9DAD-11D1-80B4-00C04FD430C8")!, pass: 10)
+            let path = r.pencil(from: .zero, to: CGPoint(x: length, y: 0), loose: 1.5)
+            return (0..<path.elementCount).flatMap { i -> [CGPoint] in
+                var p = [CGPoint](repeating: .zero, count: 3)
+                return path.element(at: i, associatedPoints: &p) == .cubicCurveTo ? p : [p[0]]
+            }
+        }
+        for length in stride(from: 20.0, to: 1500, by: 5) {
+            let before = line(length), after = line(length + 5)
+            #expect(before.count == 8)
+            for (a, b) in zip(before, after) { #expect(abs(a.y - b.y) < 0.3 && abs(a.x - b.x) < 5.5) }
+        }
+    }
+
+    /// A round shape stays near its true edge, and hardly changes when it grows a little.
+    @Test func pencilCirclesHoldTheirShapeAsTheyGrow() {
+        func circle(_ radius: Double) -> [CGPoint] {
+            var r = Rough(UUID(uuidString: "6BA7B810-9DAD-11D1-80B4-00C04FD430C8")!)
+            let path = r.round(.zero, radius, radius, loose: 1.5)
+            return (0..<path.elementCount).map { var p = [CGPoint](repeating: .zero, count: 3); _ = path.element(at: $0, associatedPoints: &p); return p[0] }
+        }
+        for radius in stride(from: 10.0, to: 800, by: 5) {
+            let before = circle(radius), after = circle(radius + 5)
+            #expect(before.allSatisfy { abs(hypot($0.x, $0.y) - radius) < 5 })
+            #expect(zip(before, after).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 6 })
+        }
+    }
+
+    /// Zoomed far into a big rough shape, only the shading in view may be drawn.
+    @Test func shadingStaysQuickWhenZoomedIn() throws {
+        press("r"); drag(Point(0, 0), Point(300, 200))
+        press("w"); drag(Point(0, 230), Point(300, 230))
+        editor.edit { $0.shapes[0].b = Point(6000, 6000) }
+        editor.zoom(by: 60, at: CGPoint(x: 550, y: 360))
+        settle()
+        // Only the paper: capturing the whole window takes over a second by itself.
+        let rep = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds)!
+        #expect(ContinuousClock().measure { canvas.cacheDisplay(in: canvas.bounds, to: rep) } < .milliseconds(300))
+    }
+
+    /// Corners, a T, a slanted wall and a free end, to look at.
+    @Test func roughWallsJoin() throws {
+        editor.selection = []
+        press("w")
+        drag(Point(0, 0), Point(180, 0)); drag(Point(180, 0), Point(180, 96)); drag(Point(180, 96), Point(96, 96))
+        drag(Point(96, 96), Point(0, 0)); drag(Point(120, 0), Point(120, 60)); drag(Point(-60, 0), Point(-60, 96))
+        press("v")
+        editor.selection = []
+        #expect(editor.drawing.shapes.count == 6)
+        #expect(editor.drawing.shapes.allSatisfy { !$0.settled })
+        editor.zoomToFit()
+        try snapshot("16-joins")
+    }
+
     @Test func sketchARoomThenFixItsSizes() throws {
         try snapshot("1-blank")
         drag(Point(0, 0), Point(119, 1))   // sloppy on purpose; the paper straightens it
@@ -139,8 +197,8 @@ final class EditorTests {
     @Test func circuitLinesStayJoined() throws {
         editor.start(Setup(.circuit))
         #expect(editor.tool == .line && editor.grid.step == 0.1)
-        press("w")
-        #expect(editor.tool == .line)     // no walls in a circuit
+        press("v"); press("w")
+        #expect(editor.tool == .line)     // W is for wire: no walls in a circuit
         drag(Point(0, 0), Point(1.01, 0.01))
         drag(Point(1, 0), Point(1, 0.5))
         press("0.35"); press("\r", code: 36)
@@ -151,6 +209,62 @@ final class EditorTests {
     }
 
     private func click(_ p: Point) { drag(p, p) }
+
+    @Test func eachKindOfDrawingHasItsOwnTools() throws {
+        for project in Setup.Project.allCases {
+            editor.start(Setup(project))
+            let keys = editor.tools.map { $0.key(in: project) }
+            #expect(Set(keys).count == keys.count && Set(keys).isDisjoint(with: ["S", "I"]))
+            #expect(editor.tools.contains(editor.tool))
+            #expect(editor.tools.contains(.wall) == (project == .house))
+            #expect(editor.tools.contains(.resistor) == (project == .circuit))
+            for t in editor.tools {
+                press(t.key(in: project))
+                #expect(editor.tool == t)
+            }
+        }
+    }
+
+    @Test func circuitParts() throws {
+        editor.start(Setup(.circuit))
+        try snapshot("17-circuit-tools")
+        press("r"); click(Point(0.5, 0))
+        #expect(editor.tool == .select && editor.selection.count == 9 && Set(editor.selectedShapes.map(\.group)).count == 1)
+        press("w"); drag(Point(0, 0), Point(0.5, 0)); drag(Point(0.9, 0), Point(1.4, 0))
+        press("c"); drag(Point(1.4, 0), Point(1.4, 0.3))      // pointing down
+        press("w"); drag(Point(1.4, 0.4), Point(1.4, 0.7)); drag(Point(1.4, 0.7), Point(0, 0.7))
+        press("e"); drag(Point(0, 0.5), Point(0, 0.2))        // pointing up
+        press("w"); drag(Point(0, 0.5), Point(0, 0.7)); drag(Point(0, 0.1), Point(0, 0))
+        press("g"); click(Point(0.7, 0.7))
+        press("d"); click(Point(0.3, 1.2)); press("k"); click(Point(0.9, 1.2))
+        press("b"); drag(Point(1.8, 0.1), Point(2.3, 0.6))
+        editor.selection = []
+        try snapshot("18-circuit")
+
+        // Moving a part brings the wires on its pins along; stretching a wire never bends a part.
+        let wire = editor.drawing.shapes[9], lead = editor.drawing.shapes[0]
+        #expect(wire.b.isNear(lead.a))
+        press("v"); drag(Point(0.6, 0), Point(0.6, -0.2))
+        #expect(editor.drawing[wire.id]!.b.isNear(Point(0.5, -0.2)) && editor.drawing[wire.id]!.a.isNear(Point(0, 0)))
+        let part = editor.drawing.shapes[0..<9]
+        editor.edit { $0.moveCorner(1, of: wire.id, to: Point(0.3, 0.3)); $0.set(.length, of: wire.id, to: 1) }
+        #expect(editor.drawing.shapes[0..<9] == part)
+        let all = editor.drawing.shapes.count
+        press("r"); click(Point(2, 2)); editor.undo()         // one step takes the whole part away
+        #expect(editor.drawing.shapes.count == all)
+    }
+
+    /// Both pins of every part land on the grid, whichever way it points.
+    @Test func partPinsMeetTheGrid() {
+        for part in Part.allCases {
+            for turn in 0..<4 {
+                let s = part.shapes(at: Point(3, 2), angle: Double(turn) * .pi / 2, square: 0.1)
+                #expect(s[0].a.isNear(Point(3, 2)) && s.allSatisfy(\.isDrawable))
+                let far = part == .ground ? s[0].b : s.last!.b, d = far - Point(3, 2)
+                #expect(abs(d.length - (part == .ground ? 0.1 : 0.4)) < 1e-9 && min(abs(d.x), abs(d.y)) < 1e-9)
+            }
+        }
+    }
 
     private func drawRoom() {
         let p = [Point(0, 0), Point(240, 0), Point(240, 144), Point(0, 144)]

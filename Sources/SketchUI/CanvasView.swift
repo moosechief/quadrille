@@ -16,6 +16,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case pan(CGPoint)
         case draw(Point)
         case opening
+        case part(Point)
         case move(Point, Drawing)
         case corner(Int, UUID, Point, Drawing)
         case rotate(Point, Double, Drawing)
@@ -110,6 +111,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             editor.selection = []
             drag = .opening
             placeOpening(p)
+        case .resistor, .capacitor, .diode, .battery, .toggle, .ground:
+            editor.selection = []
+            let pin = snapped(p)
+            drag = .part(pin)
+            place(at: pin, toward: pin)
         case .polygon:
             editor.selection = []
             let c = nextCorner(e)
@@ -148,6 +154,21 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         drag = .move(p, editor.drawing)
     }
 
+    /// Puts the current circuit part's first pin at `pin`. Dragging away from it picks which way the part points.
+    private func place(at pin: Point, toward p: Point) {
+        guard let part = editor.tool.part else { return }
+        let d = p - pin, isometric = editor.snapper.isometric
+        // Quarter turns, or along the lines of isometric paper.
+        let step = isometric ? Double.pi / 3 : .pi / 2, first = isometric ? Double.pi / 6 : 0
+        let angle = d.length * editor.zoom < 12 ? (part == .ground ? part.restingAngle : first) : ((atan2(d.y, d.x) - first) / step).rounded() * step + first
+        var new = part.shapes(at: pin, angle: angle, square: editor.setup.square)
+        // Same pieces as before the pointer moved, so their pencil lines hold still.
+        if new.count == editor.placing.count {
+            for i in new.indices { (new[i].id, new[i].group) = (editor.placing[i].id, editor.placing[i].group) }
+        }
+        editor.placing = new
+    }
+
     /// One identity for a whole drag. The hand-drawn wobble comes from it, so a new one each move would make the line squirm.
     private var draftID = UUID()
 
@@ -184,6 +205,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             shape.id = draftID
             editor.draft = shape
         case .opening: placeOpening(p)
+        case .part(let pin): place(at: pin, toward: p)
         case .tape(let start):
             let s = editor.tapeSnapper
             var end = s.snap(p, in: editor.drawing, start: start)
@@ -227,6 +249,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 NSSound.beep()
             }
             editor.draft = nil
+        case .part:
+            let new = editor.placing
+            editor.placing = []
+            editor.edit { $0.add(new) }
+            editor.selection = Set(new.map(\.id))
+            editor.tool = .select
         case .move(_, let before), .corner(_, _, _, let before), .rotate(_, _, let before): editor.commit(from: before)
         case .marquee: editor.marquee = nil
         case .pan, .tape, nil: break
@@ -327,7 +355,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 editor.toggleSettled()
             } else if keys.lowercased() == "i" {
                 editor.toggleLabels()
-            } else if let t = editor.tools.first(where: { $0.key == keys.uppercased() }) {
+            } else if let t = editor.tools.first(where: { $0.key(in: editor.setup.project) == keys.uppercased() }) {
                 editor.tool = t
             }
         }
@@ -401,6 +429,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             shown.shapes.append(d)
             active.insert(d.id)
         }
+        shown.shapes += editor.placing
+        active.formUnion(editor.placing.map(\.id))
         if let id = textSpot?.existing { shown.shapes.removeAll { $0.id == id } }
         r.draw(shown, active: active)
         r.drawDimensions(shown, except: (editor.draft ?? editor.selected)?.id)

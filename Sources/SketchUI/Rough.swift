@@ -18,31 +18,46 @@ struct Rough {
         return Double((z ^ (z >> 31)) >> 11) / Double(1 << 52) - 1
     }
 
-    mutating func path(_ points: [CGPoint], closed: Bool, ends: Double = 1.8) -> NSBezierPath {
-        let path = NSBezierPath()
-        guard points.count > 1 else { return path }
-        var p = points.map { CGPoint(x: $0.x + next() * ends, y: $0.y + next() * ends) }
-        if closed { p.append(p[0]) }
-        path.move(to: p[0])
-        for (s, e) in zip(p, p.dropFirst()) {
-            let d = CGPoint(x: e.x - s.x, y: e.y - s.y), l = hypot(d.x, d.y)
-            let bow = min(5, l * 0.035)
-            func bend(_ t: Double) -> CGPoint {
-                let k = next() * bow / max(l, 1)
-                return CGPoint(x: s.x + d.x * t - d.y * k, y: s.y + d.y * t + d.x * k)
+    /// A line gone over twice by hand, the way Excalidraw draws one: two long, slightly bowed passes
+    /// that merge and part along the way, and don't quite agree at the ends. Everything scales smoothly
+    /// with the length, so a line being stretched holds its character. One pass will do for shading.
+    mutating func pencil(from a: CGPoint, to b: CGPoint, loose: Double, passes: Int = 2) -> NSBezierPath {
+        let path = NSBezierPath(), d = b - a, l = hypot(d.x, d.y)
+        guard l > 0 else { return path }
+        // Long lines wander less for their length.
+        let calm = min(1, max(0.45, 4.0 / 3 - l / 600))
+        let most = min(2, l / 10) * loose * calm, bow = l / 100 * loose * calm
+        for pass in 0..<passes {
+            let off = pass == 0 ? most : most / 2, part = 0.3 + 0.1 * next(), bend = next() * bow
+            func near(_ t: Double, _ bend: Double) -> CGPoint {
+                CGPoint(x: a.x + d.x * t - d.y / l * bend + next() * off, y: a.y + d.y * t + d.x / l * bend + next() * off)
             }
-            path.curve(to: e, controlPoint1: bend(0.33), controlPoint2: bend(0.67))
+            path.move(to: near(0, 0))
+            let c1 = near(part, bend), c2 = near(2 * part, bend)
+            path.curve(to: near(1, 0), controlPoint1: c1, controlPoint2: c2)
         }
-        if closed { path.close() }
+        path.lineCapStyle = .round
         return path
     }
 
-    mutating func ellipse(_ center: CGPoint, _ rx: Double, _ ry: Double, rotation: Double) -> NSBezierPath {
-        let wobble = min(2.0, min(rx, ry) * 0.05)
-        let path = NSBezierPath(ovalIn: CGRect(x: -rx + next() * wobble, y: -ry + next() * wobble, width: 2 * rx + next() * wobble, height: 2 * ry + next() * wobble))
-        var t = AffineTransform(translationByX: center.x, byY: center.y)
-        t.rotate(byRadians: rotation + next() * 0.015)
-        path.transform(using: t)
+    /// A circle, ellipse or arc drawn by hand. Each pass is a little out of round, and going
+    /// all the way around it overlaps its own start without quite meeting it.
+    mutating func round(_ center: CGPoint, _ rx: Double, _ ry: Double, rotation: Double = 0, from: Double = 0, turn: Double = 2 * .pi,
+                        loose: Double, passes: Int = 2) -> NSBezierPath {
+        let path = NSBezierPath(), full = abs(turn) >= 2 * .pi, most = min(1.6, min(rx, ry) / 12) * loose
+        for _ in 0..<passes {
+            let start = full ? next() * .pi : from, sweep = full ? turn + 0.2 + 0.1 * next() : turn
+            let (p1, p2, drift) = (next() * .pi, next() * .pi, next()), (k1, k2) = (0.7 * next(), 0.6 * next())
+            for i in 0...96 {
+                let t = Double(i) / 96, a = start + sweep * t
+                let off = most * (k1 * cos(a + p1) + k2 * cos(2 * a + p2) + drift * (t - 0.5))
+                let x = (rx + off) * cos(a), y = (ry + off) * sin(a)
+                let q = CGPoint(x: center.x + x * cos(rotation) - y * sin(rotation), y: center.y + x * sin(rotation) + y * cos(rotation))
+                i == 0 ? path.move(to: q) : path.line(to: q)
+            }
+        }
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
         return path
     }
 }

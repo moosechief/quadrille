@@ -49,7 +49,7 @@ public struct Setup: Codable, Equatable {
         showSizes = try c.decodeIfPresent(Bool.self, forKey: .showSizes) ?? false
     }
 
-    public var hasWalls: Bool { project == .house || project == .blank }
+    public var hasWalls: Bool { project == .house }
 
     /// The size one square starts at, in inches.
     public var square: Double {

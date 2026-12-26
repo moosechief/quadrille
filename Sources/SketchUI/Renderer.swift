@@ -27,32 +27,152 @@ struct Renderer {
     func draw(_ d: Drawing, active: Set<UUID>) {
         func color(_ s: Shape) -> NSColor { active.contains(s.id) ? accent : ink }
         for s in d.shapes where s.kind == .rectangle || s.kind == .ellipse || s.kind == .polygon {
-            let fill = outline(s, pass: 0)
-            color(s).withAlphaComponent(0.07).setFill()
-            fill.fill()
+            if isRough(s) {
+                hatch(edge(s), from: toScreen(s.corners[0]), id: s.id, gap: 13, loose: looseness(s), color(s).withAlphaComponent(0.3))
+            } else {
+                color(s).withAlphaComponent(0.07).setFill()
+                outline(s).fill()
+            }
             stroke(s, color(s), 1.5)
         }
         for s in d.shapes where s.kind == .line { stroke(s, color(s), 2) }
 
-        // All edges first, then all fills, so joined walls read as one piece.
-        let walls = d.shapes.filter { $0.kind == .wall }.map { s -> (Shape, NSBezierPath) in
-            let points = d.outline(of: s).map(toScreen)
-            var rough = Rough(s.id)
-            return (s, isRough(s) ? rough.path(points, closed: true, ends: 0) : polygon(points))
-        }
-        for (s, path) in walls {
+        // Rough walls clear the paper first, so a settled wall keeps the corners they share. Then all settled
+        // edges before all their fills, so joined walls read as one piece. Pencil goes on top.
+        let walls = d.shapes.filter { $0.kind == .wall }.map { ($0, polygon(d.outline(of: $0).map(toScreen))) }
+        let settled = walls.filter { !isRough($0.0) }
+        paperColor.setFill()
+        for (s, path) in walls where isRough(s) { path.fill() }
+        for (s, path) in settled {
             color(s).setStroke()
             path.lineWidth = 3
             path.lineJoinStyle = .miter
             path.stroke()
         }
-        for (s, path) in walls {
+        for (s, path) in settled {
             let base = active.contains(s.id) ? accent : NSColor.systemGray
-            (base.blended(withFraction: isRough(s) ? 0.72 : active.contains(s.id) ? 0.45 : 0, of: paperColor) ?? base).setFill()
+            (base.blended(withFraction: active.contains(s.id) ? 0.45 : 0, of: paperColor) ?? base).setFill()
             path.fill()
         }
+        for (i, wall) in walls.enumerated() where isRough(wall.0) {
+            // A corner belongs to one wall, so it isn't shaded twice.
+            let taken = walls.enumerated().filter { $0.offset < i || !isRough($0.element.0) }.map { $0.element.0 }
+            shade(wall.0, in: d, except: taken, color(wall.0))
+        }
+        for (s, _) in walls where isRough(s) { sketch(s, in: d, color(s)) }
         for s in d.shapes where s.isOpening { drawOpening(s, color(s)) }
         for s in d.shapes where s.kind == .text { drawText(s, color(s)) }
+    }
+
+    /// Keeps drawing out of an area, for the rest of this graphics state.
+    private func keepOut(_ corners: [CGPoint], within all: CGRect) {
+        let hole = polygon(corners)
+        guard hole.bounds.intersects(all) else { return }
+        let clip = NSBezierPath(rect: all.union(hole.bounds).insetBy(dx: -1, dy: -1))
+        clip.append(hole)
+        clip.windingRule = .evenOdd
+        clip.addClip()
+    }
+
+    private func keepOutOfOpenings(in w: Shape, _ d: Drawing, within all: CGRect) {
+        for o in d.shapes where o.host == w.id && o.length > 0 {
+            let u = (o.b - o.a) * (1 / o.length), n = Point(-u.y, u.x) * (w.thickness / 2 + 8 / zoom)
+            keepOut([o.a + n, o.b + n, o.b - n, o.a - n].map(toScreen), within: all)
+        }
+    }
+
+    /// How much a rough shape's lines wander: less when it is small on screen, so it stays readable.
+    private func looseness(_ s: Shape) -> Double {
+        let small = switch s.kind {
+        case .wall, .door, .window: s.thickness * zoom / 9
+        case .line, .text: s.length * zoom / 40
+        case .rectangle, .ellipse, .polygon: min(abs(s.width), abs(s.depth)) * zoom / 25
+        }
+        return min(1.5, max(0.5, small))
+    }
+
+    /// Pencil shading across a rough wall. The lines count from the wall's first end, so they hold still while it is drawn.
+    func shade(_ w: Shape, in d: Drawing, except taken: [Shape], _ color: NSColor) {
+        guard w.length > 0, let g = NSGraphicsContext.current?.cgContext else { return }
+        let p = d.outline(of: w).map(toScreen), all = polygon(p).bounds.insetBy(dx: -20, dy: -20)
+        g.saveGState()
+        defer { g.restoreGState() }
+        for o in taken { keepOut(d.outline(of: o).map(toScreen), within: all) }
+        keepOutOfOpenings(in: w, d, within: all)
+
+        // The other way for a wall that already runs up to the right.
+        let run = w.b - w.a, flip = abs(remainder(atan2(run.y, run.x) + .pi / 4, .pi)) < 0.35
+        hatch(p, from: toScreen(w.a), id: w.id, gap: 8, tilt: flip ? 0.82 : -0.82, loose: looseness(w), color.withAlphaComponent(0.55))
+    }
+
+    /// Pencil shading inside any outline. The lines count from `from`, so they travel with the shape.
+    private func hatch(_ p: [CGPoint], from: CGPoint, id: UUID, gap: Double, tilt: Double = -0.82, loose: Double, _ color: NSColor) {
+        let dir = CGPoint(x: cos(tilt), y: sin(tilt)), across = CGPoint(x: -dir.y, y: dir.x)
+        // The spacing follows the zoom, and halves or doubles when it gets too wide or tight.
+        let gap = gap * zoom / exp2(log2(zoom).rounded())
+        let reach = p.map { (($0.x - from.x) * across.x + ($0.y - from.y) * across.y) / gap }
+        // Skip lines that miss the window or page: zoomed far in, there could be thousands.
+        let seen = [CGPoint(x: -20, y: -20), CGPoint(x: size.width + 20, y: -20), CGPoint(x: size.width + 20, y: size.height + 20), CGPoint(x: -20, y: size.height + 20)]
+            .map { (($0.x - from.x) * across.x + ($0.y - from.y) * across.y) / gap }
+        let low = max(reach.min() ?? 0, seen.min()!), high = min(reach.max() ?? 0, seen.max()!)
+        guard low.rounded(.up) <= high.rounded(.down) else { return }
+        color.setStroke()
+        for k in Int(low.rounded(.up))...Int(high.rounded(.down)) {
+            // Every stretch of this line that lies inside. Counting each corner once keeps ins and outs in pairs.
+            let o = CGPoint(x: from.x + across.x * Double(k) * gap, y: from.y + across.y * Double(k) * gap)
+            var hits: [Double] = []
+            for i in p.indices {
+                let a = p[i] - o, b = p[(i + 1) % p.count] - o
+                let da = a.x * across.x + a.y * across.y, db = b.x * across.x + b.y * across.y
+                guard (da < 0) != (db < 0) else { continue }
+                let t = da / (da - db)
+                hits.append((a.x + (b.x - a.x) * t) * dir.x + (a.y + (b.y - a.y) * t) * dir.y)
+            }
+            hits.sort()
+            for i in stride(from: 0, to: hits.count - 1, by: 2) where hits[i + 1] - hits[i] > 1 {
+                var r = Rough(id, pass: 1000 &+ UInt64(bitPattern: Int64(k * 16 + i)))
+                let line = r.pencil(from: CGPoint(x: o.x + dir.x * hits[i], y: o.y + dir.y * hits[i]),
+                                    to: CGPoint(x: o.x + dir.x * hits[i + 1], y: o.y + dir.y * hits[i + 1]), loose: loose, passes: 1)
+                line.lineWidth = 1
+                line.stroke()
+            }
+        }
+    }
+
+    /// The sides of a rough wall, each its own pencil line. They cross at outside corners,
+    /// and stop where they would run through another wall, a door or a window.
+    func sketch(_ w: Shape, in d: Drawing, _ color: NSColor) {
+        guard w.length > 0, let g = NSGraphicsContext.current?.cgContext else { return }
+        let p = d.outline(of: w).map(toScreen), joined = d.extensions(of: w), loose = looseness(w)
+        let all = polygon(p).bounds.insetBy(dx: -20, dy: -20)
+        g.saveGState()
+        defer { g.restoreGState() }
+        for o in d.shapes where o.kind == .wall && o.id != w.id && o.length > 0 {
+            // Slightly smaller than the wall, so strokes along its face survive.
+            let q = d.outline(of: o).map(toScreen), u = q[1] - q[0], v = q[3] - q[0]
+            let lu = max(hypot(u.x, u.y), 0.001), lv = max(hypot(v.x, v.y), 0.001)
+            let i = min(2.5 * loose, lv / 4, lu / 4) / lu, j = min(2.5 * loose, lv / 4, lu / 4) / lv
+            keepOut([(i, j), (1 - i, j), (1 - i, 1 - j), (i, 1 - j)].map { CGPoint(x: q[0].x + u.x * $0.0 + v.x * $0.1, y: q[0].y + u.y * $0.0 + v.y * $0.1) }, within: all)
+        }
+        keepOutOfOpenings(in: w, d, within: all)
+        // On the side a neighbor turns toward, a stroke ends inside that neighbor instead of coming out its far face.
+        let along = (w.b - w.a) * (1 / w.length), across = Point(-along.y, along.x)
+        func end(_ corner: CGPoint, _ joint: Point, back: Double, side: Double) -> CGPoint {
+            let turnsHere = back != 0 && d.shapes.contains { o in
+                o.kind == .wall && o.id != w.id && o.length > 0 && joint.distance(toSegment: o.a, o.b) < 0.001
+                    && [o.a, o.b].contains { ($0 - joint).dot(across) * side > 0.01 * o.length }
+            }
+            return turnsHere ? CGPoint(x: corner.x + along.x * back * zoom, y: corner.y + along.y * back * zoom) : corner
+        }
+        let ends = [end(p[0], w.a, back: joined.a, side: 1), end(p[1], w.b, back: -joined.b, side: 1),
+                    end(p[2], w.b, back: -joined.b, side: -1), end(p[3], w.a, back: joined.a, side: -1)]
+        color.setStroke()
+        for side in 0..<4 where !(side == 1 && joined.b > 0) && !(side == 3 && joined.a > 0) {
+            var r = Rough(w.id, pass: UInt64(10 + side))
+            let path = r.pencil(from: ends[side], to: ends[(side + 1) % 4], loose: loose)
+            path.lineWidth = min(2, max(1, w.thickness * zoom / 7))
+            path.stroke()
+        }
     }
 
     func polygon(_ p: [CGPoint], closed: Bool = true) -> NSBezierPath {
@@ -62,42 +182,58 @@ struct Renderer {
         return path
     }
 
-    func outline(_ s: Shape, pass: UInt64) -> NSBezierPath {
-        var rough = Rough(s.id, pass: pass)
-        if s.kind == .ellipse {
-            let c = toScreen(s.center), rx = s.width / 2 * zoom, ry = s.depth / 2 * zoom
-            if isRough(s) { return rough.ellipse(c, rx, ry, rotation: s.rotation) }
-            let path = NSBezierPath(ovalIn: CGRect(x: -rx, y: -ry, width: 2 * rx, height: 2 * ry))
-            var t = AffineTransform(translationByX: c.x, byY: c.y)
-            t.rotate(byRadians: s.rotation)
-            path.transform(using: t)
-            return path
+    /// Corners on screen, with an ellipse as many short sides.
+    private func edge(_ s: Shape) -> [CGPoint] {
+        guard s.kind == .ellipse else { return s.corners.map(toScreen) }
+        return (0..<72).map { i in
+            let a = Double(i) * .pi / 36, p = Point(s.center.x + s.width / 2 * cos(a), s.center.y + s.depth / 2 * sin(a))
+            return toScreen(p.rotated(by: s.rotation, around: s.center))
         }
-        let p = s.corners.map(toScreen)
-        return isRough(s) ? rough.path(p, closed: !s.isLinear) : polygon(p, closed: !s.isLinear)
     }
 
-    /// Rough shapes get two loose strokes, like going over a pencil line twice.
-    func stroke(_ s: Shape, _ color: NSColor, _ width: Double) {
+    private func outline(_ s: Shape) -> NSBezierPath {
+        guard s.kind == .ellipse else { return polygon(s.corners.map(toScreen), closed: !s.isLinear) }
+        let c = toScreen(s.center), rx = s.width / 2 * zoom, ry = s.depth / 2 * zoom
+        let path = NSBezierPath(ovalIn: CGRect(x: -rx, y: -ry, width: 2 * rx, height: 2 * ry))
+        var t = AffineTransform(translationByX: c.x, byY: c.y)
+        t.rotate(byRadians: s.rotation)
+        path.transform(using: t)
+        return path
+    }
+
+    /// Settled shapes get a clean outline; on rough ones every side is its own pencil line.
+    private func stroke(_ s: Shape, _ color: NSColor, _ width: Double) {
         color.setStroke()
-        for pass in 0..<(isRough(s) ? 2 : 1) {
-            let path = outline(s, pass: UInt64(pass))
-            path.lineWidth = isRough(s) ? width * 0.75 : width
+        func draw(_ path: NSBezierPath) {
+            path.lineWidth = width
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
             path.stroke()
+        }
+        guard isRough(s) else { return draw(outline(s)) }
+        let loose = looseness(s)
+        if s.kind == .ellipse {
+            var r = Rough(s.id)
+            return draw(r.round(toScreen(s.center), s.width / 2 * zoom, s.depth / 2 * zoom, rotation: s.rotation, loose: loose))
+        }
+        let p = s.corners.map(toScreen)
+        for i in 0..<(s.isLinear ? 1 : p.count) {
+            var r = Rough(s.id, pass: UInt64(10 + i))
+            draw(r.pencil(from: p[i], to: p[(i + 1) % p.count], loose: loose))
         }
     }
 
     func drawOpening(_ s: Shape, _ color: NSColor) {
         guard s.length > 0 else { return }
         let u = (s.b - s.a) * (1 / s.length), n = Point(-u.y, u.x), half = s.thickness / 2, rough = isRough(s)
+        let loose = 0.6 * looseness(s)
         var pass: UInt64 = 0
         func line(_ p: Point, _ q: Point, _ width: Double = 1.5) {
             var r = Rough(s.id, pass: pass)
             pass += 1
-            let ends = [p, q].map(toScreen), path = rough ? r.path(ends, closed: false, ends: 0.5) : polygon(ends, closed: false)
-            path.lineWidth = width
+            let ends = [p, q].map(toScreen)
+            let path = rough ? r.pencil(from: ends[0], to: ends[1], loose: loose) : polygon(ends, closed: false)
+            path.lineWidth = rough ? width * 0.8 : width
             path.stroke()
         }
         // Clear the wall, a little past its outline.
@@ -116,13 +252,15 @@ struct Renderer {
             line(hinge, open, 2.5)
             let c = toScreen(hinge), from = toScreen(latch) - c, to = toScreen(open) - c
             let start = atan2(from.y, from.x), turn = remainder(atan2(to.y, to.x) - start, 2 * .pi), r = s.span * zoom
-            let arc = NSBezierPath()
-            for i in 0...24 {
-                let a = start + turn * Double(i) / 24, p = CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
-                i == 0 ? arc.move(to: p) : arc.line(to: p)
+            var hand = Rough(s.id, pass: 50)
+            let arc = rough ? hand.round(c, r, r, from: start, turn: turn, loose: loose, passes: 1) : NSBezierPath()
+            if !rough {
+                for i in 0...24 {
+                    let a = start + turn * Double(i) / 24, p = CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
+                    i == 0 ? arc.move(to: p) : arc.line(to: p)
+                }
             }
             arc.lineWidth = 1
-            if rough { arc.setLineDash([5, 4], count: 2, phase: 0) }
             arc.stroke()
         }
     }
@@ -189,7 +327,9 @@ struct Renderer {
     /// Dimension lines for shapes marked to show their sizes, or for all of them.
     func drawDimensions(_ d: Drawing, except: UUID? = nil) {
         guard let (lo, hi) = d.extent else { return }
-        for s in d.shapes where (s.labeled || setup.showSizes) && s.id != except {
+        // The little lines that make up a circuit part aren't worth measuring.
+        func worth(_ s: Shape) -> Bool { setup.showSizes && !(setup.project == .circuit && s.group != nil) }
+        for s in d.shapes where (s.labeled || worth(s)) && s.id != except {
             drawSizes(s, in: d, color: ink, middle: (lo + hi) * 0.5)
         }
     }

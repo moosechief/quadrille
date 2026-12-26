@@ -6,27 +6,56 @@ typealias Point = SketchCore.Point
 
 public enum Tool: String, CaseIterable {
     case select, hand, wall, door, window, line, rectangle, ellipse, polygon, text, tape
+    case resistor, capacitor, diode, battery, toggle, ground
 
-    var key: String {
+    /// The toolbar for each kind of drawing. Blank paper gets only lines and basic shapes.
+    static func all(for project: Setup.Project) -> [Tool] {
+        switch project {
+        case .blank: [.select, .hand, .line, .rectangle, .ellipse, .polygon, .text, .tape]
+        case .house: [.select, .hand, .wall, .door, .window, .line, .rectangle, .ellipse, .polygon, .text, .tape]
+        case .circuit: [.select, .hand, .line, .resistor, .capacitor, .diode, .battery, .toggle, .ground, .rectangle, .ellipse, .text, .tape]
+        case .parts: [.select, .hand, .tape, .line, .rectangle, .ellipse, .polygon, .text]
+        }
+    }
+
+    func name(in project: Setup.Project) -> String {
+        switch (self, project) {
+        case (.line, .circuit): "wire"
+        case (.rectangle, .circuit): "block"
+        case (.toggle, _): "switch"
+        case (.tape, _): "tape measure"
+        default: rawValue
+        }
+    }
+
+    /// Circuits use the letters found on circuit diagrams: R for resistor, C for capacitor.
+    func key(in project: Setup.Project) -> String {
         switch self {
         case .select: "V"
         case .hand: "H"
         case .wall: "W"
         case .door: "D"
         case .window: "N"
-        case .line: "L"
-        case .rectangle: "R"
+        case .line: project == .circuit ? "W" : "L"
+        case .rectangle: project == .circuit ? "B" : "R"
         case .ellipse: "O"
         case .polygon: "P"
         case .text: "T"
         case .tape: "M"
+        case .resistor: "R"
+        case .capacitor: "C"
+        case .diode: "D"
+        case .battery: "E"
+        case .toggle: "K"
+        case .ground: "G"
         }
     }
+    /// Walls and circuit parts have drawn icons instead.
     var symbol: String {
         switch self {
         case .select: "cursorarrow"
         case .hand: "hand.raised"
-        case .wall, .line: "line.diagonal"
+        case .line: "line.diagonal"
         case .door: "door.left.hand.open"
         case .window: "window.vertical.closed"
         case .rectangle: "rectangle"
@@ -34,10 +63,11 @@ public enum Tool: String, CaseIterable {
         case .polygon: "hexagon"
         case .text: "textformat"
         case .tape: "ruler"
+        case .wall, .resistor, .capacitor, .diode, .battery, .toggle, .ground: ""
         }
     }
     var shape: Shape.Kind? { Shape.Kind(rawValue: rawValue) }
-    var needsWalls: Bool { self == .wall || self == .door || self == .window }
+    var part: Part? { Part(rawValue: rawValue) }
 }
 
 /// A size being typed straight onto the selected shape.
@@ -56,7 +86,7 @@ public final class Editor: ObservableObject {
     @Published private(set) var floors = [Floor(name: "Floor 1")]
     @Published private(set) var floor = 0
     @Published var selection: Set<UUID> = []
-    @Published var tool: Tool = .wall {
+    @Published var tool: Tool = .line {
         didSet {
             if tool != .polygon { polygon = [] }
             if tool != .tape { tape = nil }
@@ -71,6 +101,8 @@ public final class Editor: ObservableObject {
     @Published var typing: Typing?
     /// Shape under the pointer while it is being drawn.
     @Published var draft: Shape?
+    /// A circuit part being placed.
+    @Published var placing: [Shape] = []
     /// Corners placed so far with the polygon tool, and where the pointer is now.
     @Published var polygon: [Point] = []
     @Published var pointer = Point(0, 0)
@@ -104,7 +136,7 @@ public final class Editor: ObservableObject {
         set { floors[floor].drawing = newValue }
     }
     var units: UnitSystem { setup.units }
-    var tools: [Tool] { Tool.allCases.filter { !$0.needsWalls || setup.hasWalls } }
+    var tools: [Tool] { Tool.all(for: setup.project) }
     var grid: Grid { Grid(pointsPerInch: zoom, units: units) }
     var snapper: Snapper {
         Snapper(grid: grid.snap, reach: 10 / zoom, isometric: setup.paper == .isometric,
@@ -154,7 +186,7 @@ public final class Editor: ObservableObject {
         setup = file.setup
         loading = false
         (floors, floor, choosing) = (file.floors, 0, nil)
-        (undoStack, redoStack, selection, typing, draft) = ([], [], [], nil, nil)
+        (undoStack, redoStack, selection, typing, draft, placing) = ([], [], [], nil, nil, [])
         tool = .select
         if canvasSize == .zero { fitWhenShown = true } else { zoomToFit() }
     }

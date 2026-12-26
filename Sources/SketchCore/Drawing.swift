@@ -80,6 +80,11 @@ public struct Drawing: Codable, Equatable {
         }
     }
 
+    /// A line inside a group, such as a resistor's lead, isn't stretched by lines outside that group.
+    private static func holds(_ s: Shape, against groups: Set<UUID>) -> Bool {
+        s.kind == .line && s.group.map { !groups.contains($0) } ?? false
+    }
+
     // MARK: Sizes
 
     /// Sets one exact size, which settles the shape. Rooms stay closed: walls joined to the moving end
@@ -110,7 +115,8 @@ public struct Drawing: Codable, Equatable {
         var slid: Set<UUID> = [origin.id]
         var queue: [(Point, Point)] = [(origin.b, origin.b)]
         while let (p, q) = queue.popLast() {
-            for i in before.indices where before[i].kind == origin.kind && !slid.contains(before[i].id) {
+            for i in before.indices where before[i].kind == origin.kind && !slid.contains(before[i].id)
+                && !Self.holds(before[i], against: Set([origin.group].compactMap { $0 })) {
                 let w = before[i]
                 let aMoves = w.a.distance(toSegment: p, q) < 0.001 && !w.a.isNear(origin.a)
                 let bMoves = w.b.distance(toSegment: p, q) < 0.001 && !w.b.isNear(origin.a)
@@ -149,7 +155,8 @@ public struct Drawing: Codable, Equatable {
         func follows(_ p: Point, _ kind: Shape.Kind) -> Bool {
             !detached && moving.contains { $0.kind == kind && p.distance(toSegment: $0.a, $0.b) < 0.001 }
         }
-        let others = shapes.indices.filter { shapes[$0].isLinear && !ids.contains(shapes[$0].id) }
+        let groups = Set(moving.compactMap(\.group))
+        let others = shapes.indices.filter { shapes[$0].isLinear && !ids.contains(shapes[$0].id) && !Self.holds(shapes[$0], against: groups) }
         var delta = raw
         if ids.count == 1, let w = moving.first, w.length > 0,
            others.contains(where: { follows(shapes[$0].a, shapes[$0].kind) || follows(shapes[$0].b, shapes[$0].kind) }) {
@@ -184,7 +191,7 @@ public struct Drawing: Codable, Equatable {
             shapes[i].along = (t + fixed) / 2
         } else if s.isLinear {
             let old = s.corners[index]
-            for j in shapes.indices where shapes[j].kind == s.kind {
+            for j in shapes.indices where shapes[j].kind == s.kind && !Self.holds(shapes[j], against: Set([s.group].compactMap { $0 })) {
                 if shapes[j].a.isNear(old) { shapes[j].a = p }
                 if shapes[j].b.isNear(old) { shapes[j].b = p }
             }

@@ -39,6 +39,15 @@ Needs macOS 14 or later and Apple's command line tools (`xcode-select --install`
 | `T` | Text | `⇧⌘C` | Copy as picture |
 | `M` | Tape measure | `⌘P` | PDF to scale |
 
+House drawings use the keys above. Blank paper and drawings of small parts leave out walls, doors and windows. Circuits have their own set:
+
+| Key | Tool | Key | Tool |
+| --- | --- | --- | --- |
+| `W` | Wire | `E` | Battery |
+| `R` | Resistor | `K` | Switch |
+| `C` | Capacitor | `G` | Ground |
+| `D` | Diode | `B` | Block |
+
 ## Files
 
 Drawings are `.quadrille` files: plain JSON, with every length in inches.

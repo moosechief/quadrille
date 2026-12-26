@@ -8,9 +8,9 @@ struct StartScreen: View {
 
     private static let cards: [(Setup.Project, String, String, String)] = [
         (.house, "House", "Walls and rooms", "house"),
-        (.circuit, "Circuit", "Wires and blocks on a 0.1\" grid", "cpu"),
+        (.circuit, "Circuit", "Wires and parts on a 0.1\" grid", "cpu"),
         (.parts, "Parts", "Small objects, simple CAD", "wrench.and.screwdriver"),
-        (.blank, "Blank paper", "Every tool, no theme", "square.grid.3x3"),
+        (.blank, "Blank paper", "Lines and basic shapes", "square.grid.3x3"),
     ]
 
     private func setting<V>(_ path: WritableKeyPath<Setup, V>) -> Binding<V> {

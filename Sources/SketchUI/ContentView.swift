@@ -31,8 +31,11 @@ struct ContentView: View {
     }
 
     private var hint: String? {
-        guard editor.drawing.shapes.isEmpty, editor.floorBelow?.shapes.isEmpty ?? true, editor.draft == nil, editor.polygon.isEmpty, editor.choosing == nil else { return nil }
+        guard editor.drawing.shapes.isEmpty, editor.floorBelow?.shapes.isEmpty ?? true, editor.draft == nil, editor.placing.isEmpty, editor.polygon.isEmpty, editor.choosing == nil else { return nil }
+        let name = editor.tool.name(in: editor.setup.project)
         switch editor.tool {
+        case .line where editor.setup.project == .circuit: return "Drag to draw a wire, or pick a part above."
+        case .resistor, .capacitor, .diode, .battery, .toggle, .ground: return "Click to place a \(name). Drag to choose which way it points."
         case .wall, .line: return "Drag to draw a \(editor.tool.rawValue). Then type its size, like \(example), and press Return."
         case .rectangle, .ellipse: return "Drag to draw. Then type its width, press Tab, and type its depth."
         case .polygon: return "Click each corner. Click the first one again to finish."
@@ -56,6 +59,7 @@ struct ContentView: View {
     private var toolbar: some View {
         HStack(spacing: 2) {
             ForEach(editor.tools, id: \.self) { t in
+                let name = t.name(in: editor.setup.project).capitalized, key = t.key(in: editor.setup.project)
                 Button {
                     editor.finishText()
                     editor.tool = t
@@ -65,18 +69,20 @@ struct ContentView: View {
                         if t == .wall {
                             Rectangle().strokeBorder(lineWidth: 1.5).frame(width: 19, height: 6)
                                 .rotationEffect(.degrees(-45)).frame(width: 17, height: 17)
+                        } else if let part = t.part {
+                            PartIcon(part: part).stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)).frame(width: 22, height: 17)
                         } else {
                             Image(systemName: t.symbol).font(.system(size: 15))
                         }
-                        Text(t.key).font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text(key).font(.system(size: 9)).foregroundStyle(.secondary)
                     }
                     .frame(width: 40, height: 32)
                     .background(editor.tool == t ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("\(t.rawValue.capitalized) (\(t.key))")
-                .accessibilityLabel(t.rawValue.capitalized)
+                .help("\(name) (\(key))")
+                .accessibilityLabel(name)
             }
         }
         .padding(4).panel()
@@ -106,6 +112,23 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12).padding(.vertical, 8).panel()
+    }
+}
+
+/// The part's own lines, small.
+private struct PartIcon: SwiftUI.Shape {
+    let part: Part
+
+    func path(in box: CGRect) -> Path {
+        var path = Path()
+        for stroke in part.strokes {
+            // Ground hangs down; the rest lie flat, four squares wide.
+            path.addLines(stroke.map { p in
+                part == .ground ? CGPoint(x: box.midX - p.y * 9, y: box.minY + 2 + p.x * 8)
+                    : CGPoint(x: box.minX + p.x * box.width / 4, y: box.midY + p.y * 8)
+            })
+        }
+        return path
     }
 }
 

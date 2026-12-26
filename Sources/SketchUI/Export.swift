@@ -211,9 +211,9 @@ enum Export {
         init(_ editor: Editor) {
             self.editor = editor
             super.init()
-            let metric = editor.units == .metric, house = editor.setup.hasWalls
+            let metric = editor.units == .metric, roomSized = editor.setup.project == .house || editor.setup.project == .blank
             scale.addItems(withTitles: Export.scales(editor.units).map { "Scale: " + $0.0 })
-            scale.selectItem(at: house ? 1 : 6)
+            scale.selectItem(at: roomSized ? 1 : 6)
             page.addItems(withTitles: Export.pages.map { "Paper: " + $0.0 })
             page.selectItem(at: metric ? 2 : 0)
             for c in [scale, page, grid] as [NSControl] {
