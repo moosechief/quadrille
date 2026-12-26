@@ -55,6 +55,31 @@ final class EditorTests {
         try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
     }
 
+    /// The wobble follows a shape's identity, so a shape must keep one from the first move to the drop.
+    @Test func linesHoldStillWhileDrawn() throws {
+        func mouse(_ t: NSEvent.EventType, _ p: Point) -> NSEvent {
+            NSEvent.mouseEvent(with: t, location: canvas.convert(editor.toScreen(p), to: nil), modifierFlags: [], timestamp: 0,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        var seen: Set<UUID> = []
+        for (i, key) in ["w", "l", "r", "o", "d", "n"].enumerated() {
+            press(key)
+            // Doors and windows go along the first wall; everything else gets its own space.
+            let y = i > 3 ? 0.0 : Double(i) * 30, x = key == "n" ? 90.0 : 0
+            canvas.mouseDown(with: mouse(.leftMouseDown, Point(x + 24, y)))
+            var ids: Set<UUID> = []
+            for step in 1...6 {
+                canvas.mouseDragged(with: mouse(.leftMouseDragged, Point(x + 24 + Double(step) * (i > 3 ? 3 : 20), i > 3 ? 0 : y + (i > 1 ? 18 : 0))))
+                ids.insert(try #require(editor.draft).id)
+            }
+            canvas.mouseUp(with: mouse(.leftMouseUp, Point(x + 42, y)))
+            #expect(ids.count == 1, "\(key) changed while being drawn")
+            #expect(editor.drawing.shapes.last?.id == ids.first)
+            #expect(seen.isDisjoint(with: ids))   // and each new shape still gets its own
+            seen.formUnion(ids)
+        }
+    }
+
     @Test func sketchARoomThenFixItsSizes() throws {
         try snapshot("1-blank")
         drag(Point(0, 0), Point(119, 1))   // sloppy on purpose; the paper straightens it

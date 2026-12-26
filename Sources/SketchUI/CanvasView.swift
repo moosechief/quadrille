@@ -88,6 +88,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             editor.finishTyping()
             editor.typing = nil
         }
+        draftID = UUID()
         let screen = location(e), p = editor.toPaper(screen)
         if spaceDown || editor.tool == .hand {
             drag = .pan(screen)
@@ -147,6 +148,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         drag = .move(p, editor.drawing)
     }
 
+    /// One identity for a whole drag. The hand-drawn wobble comes from it, so a new one each move would make the line squirm.
+    private var draftID = UUID()
+
     private func placeOpening(_ p: Point) {
         guard let kind = editor.tool.shape,
               let wall = editor.drawing.shapes.last(where: { $0.kind == .wall && $0.contains(p, slop: 12 / editor.zoom) }) else {
@@ -155,6 +159,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         let g = editor.grid.snap, t = (p - wall.a).dot(wall.b - wall.a) / wall.length
         var s = Shape(kind, on: wall, along: (t / g).rounded() * g)
+        s.id = draftID
         s.settled = wall.settled
         // Try it in a scratch copy, which fits it to the wall.
         var trial = editor.drawing
@@ -176,6 +181,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             var shape = Shape(kind, start, end)
             if kind == .rectangle && snapper.isometric { shape = Shape(polygon: Iso.box(from: start, to: end)) }
             if kind == .wall { shape.thickness = editor.setup.wallThickness }
+            shape.id = draftID
             editor.draft = shape
         case .opening: placeOpening(p)
         case .tape(let start):
