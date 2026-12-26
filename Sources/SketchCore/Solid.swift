@@ -21,6 +21,10 @@ public struct Face {
     public var isGround = false
     /// Where other things keep the sun off it. See `Light.shadows`.
     public var shadows: [[Point3]] = []
+    /// How squarely the sun strikes it, 0 to 1, leaving shadows out.
+    public var sunlight = 0.0
+    /// Lit by a real sun, which can leave both walls in view dark.
+    public var isDaylit = false
     var normal = Point3(0, 0, 1)
 
     /// Whether two faces lie in the same plane, like the tops of joined walls.
@@ -39,26 +43,53 @@ public struct Solids {
     static let viewer = Point3(1, 1, 1)
     private(set) var faces: [Face] = []
     private(set) var blocks: [Block] = []
+    /// How high each floor is.
+    private(set) var bases: [Double] = []
+    /// Toward the sun, turned the same way as the faces.
+    private(set) var sun = Light.sun
     private let turn: Int
 
     /// `corner` 0...3 picks which corner of the drawing is nearest. Floors stack, lowest first.
     /// `below` is the floor under the lowest one shown, for the opening its stairs come up through.
-    public static func picture(of floors: [Drawing], over below: Drawing? = nil, corner: Int) -> [Face] {
-        sorted(standing(floors, over: below, corner: corner).faces)
+    /// Without `light`, the sun follows the viewer. With it, the sun is real, and gets indoors only through openings.
+    public static func picture(of floors: [Drawing], over below: Drawing? = nil, corner: Int, light: Daylight? = nil) -> [Face] {
+        sorted(standing(floors, over: below, corner: corner, light: light).faces)
     }
 
-    static func standing(_ floors: [Drawing], over below: Drawing? = nil, corner: Int) -> Solids {
+    /// The way a direction on the page points in the 3/4 view from a corner.
+    public static func onScreen(_ way: Point, corner: Int) -> Point { Face.project(Solids(turn: ((corner % 4) + 4) % 4).spin(Point3(way, 0))) }
+
+    static func standing(_ floors: [Drawing], over below: Drawing? = nil, corner: Int, light: Daylight? = nil) -> Solids {
         var s = Solids(turn: ((corner % 4) + 4) % 4), base = 0.0, under = below
+        if let light { s.sun = s.spin(light.sun) }
+        var upper: Set<UUID> = [], ceiling = 0.0
         for (i, d) in floors.enumerated() {
             let thickness = under.map(Self.thickness) ?? usualThickness
             if i > 0 { base += thickness }
             s.addFloor(of: d, thickness: thickness, openings: under?.shapes.filter { $0.kind == .stairs && $0.isDrawable } ?? [], at: base)
+            s.bases.append(base)
             s.add(d, at: base)
             base += d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
+            if light != nil {
+                // A ceiling nobody sees, too thin to shade the tops of the walls it rests on.
+                let rooms = d.footprints
+                for loop in rooms { for p in Self.convexPieces(loop) { s.block(p.map { loop[$0] }, base, base + 0.005) } }
+                if i == floors.count - 1 {
+                    ceiling = base
+                    upper = Set(d.shapes.filter { t in t.kind == .stairs && rooms.contains { Shape(polygon: $0).contains(t.center, slop: 0) } }.map(\.id))
+                }
+            }
             under = d
         }
         s.addGround()
-        for i in s.faces.indices where !s.faces[i].isGlass { s.faces[i].shadows = Light.shadows(on: s.faces[i], from: s.blocks) }
+        for i in s.faces.indices where !s.faces[i].isGlass {
+            let f = s.faces[i]
+            s.faces[i].sunlight = max(0, f.normal.dot(s.sun))
+            s.faces[i].isDaylit = light != nil
+            s.faces[i].shadows = Light.shadows(on: f, from: s.blocks, sun: s.sun)
+            // Stairs climb past the ceiling, into a floor that isn't shown. They are still indoors.
+            if upper.contains(f.shape), f.points.contains(where: { $0.z > ceiling + 0.01 }) { s.faces[i].shadows.append(f.points) }
+        }
         return s
     }
 
@@ -75,7 +106,9 @@ public struct Solids {
         let p = faces.flatMap(\.points)
         guard let x0 = p.map(\.x).min(), let x1 = p.map(\.x).max(), let y0 = p.map(\.y).min(), let y1 = p.map(\.y).max(),
               let z0 = p.map(\.z).min(), let z1 = p.map(\.z).max() else { return }
-        let m = max(x1 - x0, y1 - y0) * 0.06, reach = (z1 - z0) / Light.sun.z, sun = Light.sun
+        let span = max(x1 - x0, y1 - y0), m = span * 0.06, long = (z1 - z0) / sun.z
+        // Low winter sun casts shadows far longer than the house. Let those run off the edge.
+        let reach = sun == Light.sun ? long : min(long, span * 0.45 / max(hypot(sun.x, sun.y), 1e-9))
         let loop = [Point(x0 - m - max(0, sun.x * reach), y0 - m - max(0, sun.y * reach)), Point(x1 + m - min(0, sun.x * reach), y0 - m - max(0, sun.y * reach)),
                     Point(x1 + m - min(0, sun.x * reach), y1 + m - min(0, sun.y * reach)), Point(x0 - m - max(0, sun.x * reach), y1 + m - min(0, sun.y * reach))]
         // A hair lower than the lowest things, which may be flat themselves.

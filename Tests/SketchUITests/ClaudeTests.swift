@@ -159,6 +159,17 @@ struct ClaudeTests {
         #expect(seen.count == 12)
         #expect(editor.peek == nil && editor.floor == 1, "looking doesn't change what the person sees")
         #expect(throws: (any Error).self) { try look(["view": "north"]) }
+        // The south window lets winter noon sun into the Hall. The Landing has no window.
+        let sunny = try look(["view": "southwest", "time": "midday", "season": "winter"])
+        #expect(sunny.text.contains("27° up, from true south") && sunny.text.contains("Upstairs, Landing: none"), "\(sunny.text)")
+        #expect(!sunny.text.contains("Hall: none") && sunny.text.contains("Floor 1, Hall: "))
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try sunny.picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-sun.png")); print(sunny.text) }
+        #expect(throws: (any Error).self) { try look(["time": "morning"]) }
+        #expect(throws: (any Error).self) { try look(["view": "southeast", "time": "dusk"]) }
+        #expect(throws: (any Error).self) { try look(["view": "southeast", "time": 9]) }
+        editor.setup.north = -30
+        #expect(try look(["view": "southeast", "season": "summer"]).text.contains("30° counterclockwise"))
+        #expect(try ClaudeTools.run("get_drawing", [:], on: editor, called: "Test").text.contains("30° counterclockwise"))
     }
 
     @Test func picturesAreASizeClaudeCanSee() throws {

@@ -32,7 +32,9 @@ let tools: [[String: Any]] = [
      "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly; or, with view, of the house standing up in 3/4 view, with walls, floors, stairs, sunlight and shadows. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
      "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."),
                             "floor": text("Name of the floor. If left out: from above, the one showing; standing up, the whole house, where upper floors hide the rooms below them."),
-                            "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. The sun moves with the viewer, so shadows say nothing about real daylight.", ["above", "southeast", "southwest", "northwest", "northeast"])]),
+                            "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. Unless time or season is given, the sun moves with the viewer, so shadows say nothing about real daylight.", ["above", "southeast", "southwest", "northwest", "northeast"]),
+                            "time": text("With a corner view: lights the house with the real sun, and tells how much of each room's floor it reaches. Morning and afternoon are halfway between noon and sunrise or sunset. Midday if only season is given.", ["morning", "midday", "afternoon"]),
+                            "season": text("Goes with time. Spring or fall if left out.", ["summer", "spring or fall", "winter"])]),
      "annotations": ["readOnlyHint": true]],
     ["name": "add_floor", "title": "Add a floor",
      "description": "Adds an empty floor above or below all the others and shows it. Every floor uses the same x and y, so a room at the same position on two floors is directly above itself.",
@@ -88,7 +90,7 @@ let tools: [[String: Any]] = [
 let instructions = """
 Quadrille is a drawing app on this Mac for floor plans to scale. The person sees every change as you make it and can edit the same drawing by hand. \
 Read the drawing before changing it. After a set of changes, use get_picture to check the layout: that rooms connect, hallways work and doors have space. \
-A house with more than one floor needs stairs: draw them with add_stairs on the lower floor, keep a stairwell room or opening over them at the same x and y on the floor above, and check that they step off somewhere sensible; get_picture with a view from a corner shows this standing up. Check too that upper walls sit sensibly over lower ones. \
+A house with more than one floor needs stairs: draw them with add_stairs on the lower floor, keep a stairwell room or opening over them at the same x and y on the floor above, and check that they step off somewhere sensible; get_picture with a view from a corner shows this standing up. Give it a time and season to compare how layouts catch the sun. The person sets true north and latitude with the N button in the 3/4 view; if sunlight matters and those are still at the defaults (top of the page, 40° N), ask whether they fit. Check too that upper walls sit sensibly over lower ones. \
 Your additions are in pencil, meaning not decided; settled parts are the person's decisions. Undo in Quadrille takes back one of your calls at a time.
 """
 
@@ -161,7 +163,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.8.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.9.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

@@ -117,6 +117,15 @@ public final class Editor: ObservableObject {
     /// Set while the 3/4 view is showing.
     @Published var peek: Peek?
     struct Peek: Equatable { var corner = 0; var allFloors = false }
+    /// The real sun in the 3/4 view; without a time, the light follows the viewer.
+    @Published var sunTime: Daylight.Time?
+    @Published var sunSeason = Daylight.Season.between
+    /// Whether the panel for north and latitude is open.
+    @Published var aimingSun = false
+    var daylight: Daylight? {
+        guard setup.hasWalls, let sunTime else { return nil }
+        return Daylight(sunTime, sunSeason, latitude: setup.latitude, north: setup.north)
+    }
     /// Paper position at the window's top-left corner, and zoom in points per inch.
     @Published var origin = Point(-120, -72)
     @Published var zoom = 32.0 / 12
@@ -160,7 +169,7 @@ public final class Editor: ObservableObject {
     var isDrawing: Bool { choosing == nil && peek == nil }
     var peekFaces: [Face] {
         guard let p = peek else { return [] }
-        return p.allFloors ? Solids.picture(of: floors.map(\.drawing), corner: p.corner) : Solids.picture(of: [drawing], over: floorBelow, corner: p.corner)
+        return p.allFloors ? Solids.picture(of: floors.map(\.drawing), corner: p.corner, light: daylight) : Solids.picture(of: [drawing], over: floorBelow, corner: p.corner, light: daylight)
     }
     var floorBelow: Drawing? { floor > 0 ? floors[floor - 1].drawing : nil }
     var selected: Shape? { selection.count == 1 ? drawing[selection.first!] : nil }
@@ -400,7 +409,7 @@ public final class Editor: ObservableObject {
     func togglePeek() {
         finishText()
         peek = peek == nil ? Peek(allFloors: floors.count > 1) : nil
-        (typing, polygon, tape) = (nil, [], nil)
+        (typing, polygon, tape, aimingSun) = (nil, [], nil, false)
         focusCanvas()
     }
 

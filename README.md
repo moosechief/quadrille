@@ -9,7 +9,7 @@ Graph paper for the Mac, where every line has a real size. Sketch first, then ty
 - **Rough until settled.** Shapes look hand-drawn until you give them a size, then turn clean.
 - **Any size of project.** Houses with several floors, circuits on a 0.1" grid, or small parts down to 1/16".
 - **Square, dot and true isometric paper**, in feet and inches, metric or decimal inches.
-- **3/4 view.** See the plan standing up, from any of four corners, with floors, sunlight and pencil shading.
+- **3/4 view.** See the plan standing up, from any of four corners, with floors and pencil shading. Light it with the real sun by time of day and season to see what reaches indoors.
 - **Export** a PNG, or a PDF at an exact scale that splits across sheets.
 
 ![The same plan in the 3/4 view](docs/three-quarter.png)

@@ -27,7 +27,9 @@ extension Renderer {
             guard let f = level.first, let g = NSGraphicsContext.current?.cgContext else { return }
             let surface = NSBezierPath()
             for f in level { surface.append(polygon(f.outline.map(toScreen))) }
-            let color = f.isGround ? ink.withAlphaComponent(0.13) : NSColor(white: f.sunlight > 0 ? 0.88 + 0.12 * f.sunlight : 0.74, alpha: 1)
+            // Out of the sun, the left wall is a little lighter than the right, so the corner reads even when both are dark.
+            let dark = f.isLevelGround ? 0.82 : f.facesLeft ? 0.81 : 0.74
+            let color = f.isGround ? ink.withAlphaComponent(0.13) : NSColor(white: f.sunlight > 0 ? 0.88 + 0.12 * f.sunlight : dark, alpha: 1)
             color.setFill()
             surface.fill()
             if !f.isGround {
@@ -43,7 +45,7 @@ extension Renderer {
             let slant = 0.95, cross = f.facesLeft ? -1.15 : -0.75
             if f.sunlight <= 0 {
                 hatch(level, slant, gap, 0.42)
-                hatch(level, cross, gap * 1.5, 0.32)
+                if !f.facesLeft { hatch(level, cross, gap * 1.5, 0.32) }
             } else if !f.isLevelGround {
                 hatch(level, slant, gap * 2, 0.28)
             }
@@ -51,12 +53,12 @@ extension Renderer {
             let cast = NSBezierPath()
             for s in level.flatMap(\.shadows) { cast.append(polygon(s.map { toScreen(Face.project($0)) })) }
             guard !cast.isEmpty else { return }
-            shade.withAlphaComponent(f.isGround ? 0.22 : 0.17).setFill()
+            (f.isDaylit && !f.isGround ? NSColor(white: dark, alpha: 1) : shade.withAlphaComponent(f.isGround ? 0.22 : 0.17)).setFill()
             cast.fill()
             cast.addClip()
             if f.isLevelGround { hatch(level, slant, gap, 0.38) } else {
                 hatch(level, slant, gap, 0.3)
-                hatch(level, cross, gap * 1.5, 0.3)
+                if !f.isDaylit || !f.facesLeft { hatch(level, cross, gap * 1.5, 0.3) }
             }
         }
 

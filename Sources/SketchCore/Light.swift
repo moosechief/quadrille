@@ -23,11 +23,11 @@ struct Block {
 
 /// The light in the 3/4 view.
 public enum Light {
-    /// Toward the sun. It stays over the viewer's left shoulder from every corner, so the two visible sides always differ.
+    /// Toward the sun in the usual light, which is for reading shapes rather than real. It stays over the viewer's left shoulder from every corner, so the two visible sides always differ.
     static let sun: Point3 = { let v = Point3(-0.30, 0.45, 1); return v * (1 / v.dot(v).squareRoot()) }()
 
     /// Where the blocks keep the sun off a face, as shapes on its plane. They can overlap, and run past the face's edges.
-    static func shadows(on f: Face, from blocks: [Block]) -> [[Point3]] {
+    static func shadows(on f: Face, from blocks: [Block], sun: Point3) -> [[Point3]] {
         let n = f.normal, facing = n.dot(sun), p = f.points[0]
         guard facing > 0.01 else { return [] }
         let (u, v) = f.axes, own = f.points.map { Point(($0 - p).dot(u), ($0 - p).dot(v)) }
@@ -72,8 +72,6 @@ extension Face {
         return (u, normal.cross(u))
     }
 
-    /// How squarely the sun strikes it, 0 to 1. Shadows cast by other things are in `shadows`.
-    public var sunlight: Double { max(0, normal.dot(Light.sun)) }
     /// Of the two walls in view, the one on the left.
     public var facesLeft: Bool { abs(normal.y) > abs(normal.x) }
     public var isLevelGround: Bool { normal.z > 0.999 }

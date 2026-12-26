@@ -26,6 +26,10 @@ struct ThreeQuarterView: View {
                             Text("All Floors").tag(true)
                         }.pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
+                    if editor.setup.hasWalls {
+                        Divider().frame(height: 16)
+                        LightMenu(editor: editor)
+                    }
                     Divider().frame(height: 16)
                     Button("Done") { editor.togglePeek() }.help("Back to drawing (Esc)")
                 }
@@ -34,6 +38,37 @@ struct ThreeQuarterView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
                 .padding(12)
             }
+    }
+
+    private struct LightMenu: View {
+        @ObservedObject var editor: Editor
+
+        var body: some View {
+            Menu(editor.sunTime.map { "\(editor.sunSeason.title) \($0.rawValue.capitalized)" } ?? "Drawing Light") {
+                Picker("Light", selection: $editor.sunTime) {
+                    Text("Drawing Light").tag(Daylight.Time?.none)
+                    ForEach(Daylight.Time.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional($0)) }
+                }.pickerStyle(.inline).labelsHidden()
+                Picker("Season", selection: $editor.sunSeason) {
+                    ForEach(Daylight.Season.allCases, id: \.self) { Text($0.title) }
+                }.pickerStyle(.inline).labelsHidden().disabled(editor.sunTime == nil)
+            }
+            .menuStyle(.borderlessButton).fixedSize().help("Where the light comes from")
+            if editor.sunTime != nil {
+                Button { editor.aimingSun.toggle() } label: {
+                    HStack(spacing: 3) { Image(systemName: "arrow.up").rotationEffect(.radians(arrow)); Text("N") }
+                }
+                .help("Which way is north, and where the house is")
+                .accessibilityLabel("North and location")
+                .popover(isPresented: $editor.aimingSun, arrowEdge: .bottom) { NorthPanel(editor: editor) }
+            }
+        }
+
+        /// The way north points in the picture.
+        private var arrow: Double {
+            let a = editor.setup.north * .pi / 180, p = Solids.onScreen(Point(sin(a), -cos(a)), corner: editor.peek?.corner ?? 0)
+            return atan2(p.x, -p.y)
+        }
     }
 
     private struct Picture: NSViewRepresentable {

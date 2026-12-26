@@ -662,6 +662,34 @@ final class EditorTests {
                 try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stand-\(name).png"))
             }
         }
+        let plain = editor.peekFaces.map(\.sunlight)
+        editor.peek = editor.peek ?? .init()
+        for (n, (time, season, corner)) in [(Daylight.Time.morning, Daylight.Season.winter, 0), (.midday, .winter, 0), (.midday, .summer, 0), (.afternoon, .between, 0), (.afternoon, .between, 2)].enumerated() {
+            (editor.sunTime, editor.sunSeason, editor.peek) = (time, season, .init(corner: corner))
+            editor.go(to: 0)
+            #expect(editor.peekFaces.contains { $0.isDaylit } && editor.peekFaces.map(\.sunlight) != plain)
+            var png: Data?
+            let took = ContinuousClock().measure { png = Export.picture(of: editor, paper: false) }
+            #expect(took < .milliseconds(1500), "\(took)")
+            guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { continue }
+            try png?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("sun-\(n).png"))
+            func shoot(_ v: some View, _ w: Double, _ h: Double, _ name: String, _ look: NSAppearance.Name) throws {
+                let host = NSHostingView(rootView: v)
+                (host.appearance, host.frame) = (NSAppearance(named: look), CGRect(x: 0, y: 0, width: w, height: h))
+                window.contentView = host
+                settle()
+                let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+            if n == 1 { try shoot(ThreeQuarterView(editor: editor), 1100, 720, "sun-window.png", .darkAqua) }
+            if n == 2 {
+                editor.setup.north = 30
+                try shoot(NorthPanel(editor: editor).background(Color(nsColor: .windowBackgroundColor)), 320, 250, "sun-north.png", .aqua)
+                editor.setup.north = 0
+            }
+        }
+        editor.sunTime = nil
         for (all, floor) in [(true, 1), (false, 0), (false, 1)] {
             editor.peek = nil
             editor.go(to: floor)
@@ -673,5 +701,22 @@ final class EditorTests {
                 if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stand-\(all ? "all" : "f\(floor)")-\(corner).png")) }
             }
         }
+    }
+
+    @Test func northAndLatitudeAreSaved() throws {
+        #expect(NorthPanel.angle(to: CGPoint(x: 60, y: 0), in: 120) == 0 && NorthPanel.angle(to: CGPoint(x: 120, y: 60), in: 120) == 90)
+        #expect(NorthPanel.angle(to: CGPoint(x: 0, y: 61), in: 120) == -90 && NorthPanel.angle(to: CGPoint(x: 60, y: 120), in: 120) == 180)
+        var setup = Setup(.house)
+        (setup.north, setup.latitude) = (-35, -30)
+        let file = try SketchFile(data: SketchFile(setup: setup, floors: [Floor(name: "Floor 1")]).data())
+        #expect(file.setup == setup && file.version == 1)
+        // A file from before these settings.
+        let old = try JSONDecoder().decode(Setup.self, from: Data(#"{"project":"house","units":"imperial","paper":"square"}"#.utf8))
+        #expect(old.north == 0 && old.latitude == 40)
+        // Only houses have a real sun.
+        let blank = Editor(showsStart: false)
+        blank.start(Setup(.blank))
+        blank.sunTime = .midday
+        #expect(blank.daylight == nil)
     }
 }

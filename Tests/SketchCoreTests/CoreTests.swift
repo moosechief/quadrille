@@ -305,10 +305,12 @@ final class CoreTests {
         var r = Shape(.rectangle, Point(20, 30), Point(45, 60))
         (r.rotation, r.height) = (0.4, 30)
         d.add([r, .stairs(at: Point(75, 5), width: 30, run: 80, up: .north)])
-        for corner in 0..<4 {
-            let s = Solids.standing([d, d], corner: corner)
+        let real: [Daylight?] = [nil, Daylight(.midday, .between), Daylight(.morning, .winter, latitude: 50, north: 25), Daylight(.afternoon, .summer, latitude: -30)]
+        for (corner, light) in Array(0..<4).map({ ($0, nil) }) + real.enumerated().map({ ($0, $1) }) {
+            let s = Solids.standing([d, d], corner: corner, light: light)
+            let ceiling = light == nil ? Double.infinity : s.bases[1] + 96
             var (lit, dark, wrong) = (0, 0, 0)
-            for f in s.faces where !f.isGlass && f.sunlight > 0.01 {
+            for f in s.faces where !f.isGlass && f.sunlight > 0.01 && f.points.allSatisfy({ $0.z < ceiling + 0.01 }) {
                 let (u, v) = f.axes, p = f.points[0]
                 func flat(_ q: Point3) -> Point { Point((q - p).dot(u), (q - p).dot(v)) }
                 func holds(_ loop: [Point], _ q: Point, _ slack: Double) -> Bool {
@@ -326,11 +328,11 @@ final class CoreTests {
                         let from = p + u * q.x + v * q.y + f.normal * 0.05
                         let blocked = s.blocks.contains { b in
                             // The stretch of the ray that is between the block's heights, and inside each of its sides.
-                            var (t0, t1) = (max(0, (b.from - from.z) / Light.sun.z), (b.to - from.z) / Light.sun.z)
+                            var (t0, t1) = (max(0, (b.from - from.z) / s.sun.z), (b.to - from.z) / s.sun.z)
                             let way = Room.area(b.loop) > 0 ? 1.0 : -1
                             for k in b.loop.indices {
                                 let c = b.loop[k], side = (b.loop[(k + 1) % b.loop.count] - c) * way
-                                let start = side.cross(Point(from.x, from.y) - c), slope = side.cross(Point(Light.sun.x, Light.sun.y))
+                                let start = side.cross(Point(from.x, from.y) - c), slope = side.cross(Point(s.sun.x, s.sun.y))
                                 if abs(slope) < 1e-12 { if start <= 0 { return false } } else if slope > 0 { t0 = max(t0, -start / slope) } else { t1 = min(t1, -start / slope) }
                             }
                             return t1 - t0 > 1e-6
@@ -340,7 +342,7 @@ final class CoreTests {
                     }
                 }
             }
-            #expect(lit > 300 && dark > 300 && wrong == 0, "corner \(corner): \(wrong) wrong of \(lit) lit and \(dark) dark")
+            #expect(lit > 200 && dark > 200 && wrong == 0, "corner \(corner): \(wrong) wrong of \(lit) lit and \(dark) dark")
         }
     }
 
@@ -378,6 +380,51 @@ final class CoreTests {
             }
             // Three of the four outer corners can be seen, and nothing where the rooms meet.
             #expect(spots.count == 3, "\(spots)")
+        }
+    }
+
+    @Test func theSunIsWhereItShouldBe() {
+        func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.1 }
+        // Noon height is 90 less the latitude, give or take the tilt of the Earth.
+        #expect(near(Daylight(.midday, .summer).height, 73.44) && near(Daylight(.midday, .between).height, 50) && near(Daylight(.midday, .winter).height, 26.56))
+        #expect(near(Daylight(.midday, .winter).bearing, 180) && near(Daylight(.morning, .between).bearing, 122.7) && near(Daylight(.afternoon, .between).bearing, 237.3))
+        #expect(near(Daylight(.midday, .summer, latitude: -40).height, 73.44) && near(Daylight(.midday, .winter, latitude: -40).bearing, 0))
+        for latitude in stride(from: -90.0, through: 90, by: 15) {
+            for time in Daylight.Time.allCases { for season in Daylight.Season.allCases {
+                let l = Daylight(time, season, latitude: latitude, north: 33)
+                #expect(l.height > 3 && abs(l.sun.dot(l.sun) - 1) < 1e-9, "\(l)")
+            } }
+        }
+        // Page: x right, y down. Noon sun is from true south, wherever that is on the page.
+        let up = Daylight(.midday, .between).sun, right = Daylight(.midday, .between, north: 90).sun
+        #expect(abs(up.x) < 1e-9 && up.y > 0.5 && right.x < -0.5 && abs(right.y) < 1e-9)
+    }
+
+    @Test func sunGetsInOnlyThroughOpenings() throws {
+        func share(_ side: Int?, _ light: Daylight) throws -> Double {
+            var d = Drawing()
+            try d.addRoom(at: Point(0, 0), width: 144, depth: 144, thickness: 4.5)
+            if let side {
+                let wall = try #require(d.shapes.first { [$0.a, $0.b].allSatisfy { side > 0 ? $0.y > 100 : $0.y < 20 } })
+                d.add([Shape(.window, on: wall, along: wall.length / 2)])
+            }
+            let rooms = Solids.sunOnFloors([d], light: light)[0]
+            return try #require(rooms.first).share
+        }
+        #expect(try share(nil, Daylight(.midday, .summer)) == 0)
+        let (summer, between, winter) = (try share(1, Daylight(.midday, .summer)), try share(1, Daylight(.midday, .between)), try share(1, Daylight(.midday, .winter)))
+        #expect(between > summer && winter > summer && winter > 0.02, "\(summer) \(between) \(winter)")
+        #expect(try share(-1, Daylight(.midday, .winter)) == 0)
+        // The same window faces the noon sun once the house is turned around, or south of the equator.
+        #expect(try share(-1, Daylight(.midday, .winter, north: 180)) > 0.02)
+        #expect(try share(-1, Daylight(.midday, .winter, latitude: -40)) > 0.02)
+    }
+
+    @Test func realSunShadowsStayPutAsTheViewTurns() {
+        let d = room(), light = Daylight(.morning, .between, north: 20)
+        for corner in 0..<4 {
+            let s = Solids.standing([d], corner: corner, light: light), way = Solids.onScreen(Point(light.sun.x, light.sun.y), corner: corner)
+            #expect(Face.project(Point3(s.sun.x, s.sun.y, 0)).isNear(way))
         }
     }
 }

@@ -56,17 +56,18 @@ enum ClaudeTools {
         case "get_drawing":
             return Answer(text: describe(editor, floor: i, called: name))
         case "get_picture":
-            let view = a["view"] as? String ?? "above"
+            let view = a["view"] as? String ?? "above", light = try daylight(a, editor)
+            if light != nil, view == "above" { throw Refusal("Sunlight shows only when the house is standing up. Give a view from a corner too.") }
             if view != "above" {
                 // In the order the 3/4 view turns through them.
                 let corners = ["southeast", "southwest", "northwest", "northeast"]
                 guard let corner = corners.firstIndex(of: view) else { throw Refusal("view has to be above, \(corners.joined(separator: ", ")).") }
                 // One floor if it was named, else the whole house.
                 let one = a["floor"] != nil || editor.floors.count == 1
-                let faces = one ? Solids.picture(of: [editor.floors[i].drawing], over: i > 0 ? editor.floors[i - 1].drawing : nil, corner: corner)
-                    : Solids.picture(of: editor.floors.map(\.drawing), corner: corner)
+                let shown = one ? [editor.floors[i]] : editor.floors, below = one && i > 0 ? editor.floors[i - 1].drawing : nil
+                let faces = Solids.picture(of: shown.map(\.drawing), over: below, corner: corner, light: light)
                 guard let png = Export.standing(faces, setup: editor.setup, sharpness: 1) else { throw Refusal("There is nothing standing to show yet.") }
-                return Answer(text: "\"\(name)\", \(one ? editor.floors[i].name : "all floors"), standing up without a roof, seen from the \(view) and above.", picture: png)
+                return Answer(text: "\"\(name)\", \(one ? editor.floors[i].name : "all floors"), standing up without a roof, seen from the \(view) and above." + (light.map { sun($0, on: shown, over: below) } ?? ""), picture: png)
             }
             let below = i > 0 ? editor.floors[i - 1] : nil
             guard let png = Export.plan(editor.floors[i].drawing, over: below?.drawing, setup: editor.setup, paper: true, sharpness: 1) else { throw Refusal("That floor is empty.") }
@@ -273,6 +274,34 @@ enum ClaudeTools {
 
     static func short(_ s: Shape) -> String { String(s.id.uuidString.prefix(8)).lowercased() }
 
+    private static func daylight(_ a: [String: Any], _ editor: Editor) throws -> Daylight? {
+        func pick<T: RawRepresentable & CaseIterable>(_ key: String, _ type: T.Type) throws -> T? where T.RawValue == String {
+            guard let said = a[key] else { return nil }
+            guard let v = (said as? String).flatMap(T.init(rawValue:)) else { throw Refusal("\(key) has to be one of: \(T.allCases.map(\.rawValue).joined(separator: ", ")).") }
+            return v
+        }
+        let time = try pick("time", Daylight.Time.self), season = try pick("season", Daylight.Season.self)
+        guard time != nil || season != nil else { return nil }
+        guard editor.setup.hasWalls else { throw Refusal("Sunlight is only for house drawings.") }
+        return Daylight(time ?? .midday, season ?? .between, latitude: editor.setup.latitude, north: editor.setup.north)
+    }
+
+    /// Where the sun is, and what it reaches, in words: walls can hide a room in the picture.
+    private static func sun(_ l: Daylight, on floors: [Floor], over below: Drawing?) -> String {
+        let names = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+        var out = ["\n\nReal sun, \(l.season.rawValue), \(l.time.rawValue), at latitude \(Int(abs(l.latitude).rounded()))° \(l.latitude < 0 ? "S" : "N"): \(Int(l.height.rounded()))° up, from true \(names[Int((l.bearing / 45).rounded()) % 8]). \(trueNorth(l.north))"]
+        out.append("Share of each room's floor in direct sun, with doors open and a ceiling over every room; trees, eaves and neighbors are not counted:")
+        for (f, rooms) in zip(floors, Solids.sunOnFloors(floors.map(\.drawing), over: below, light: l)) {
+            for r in rooms { out.append("- \(f.name), \(r.room.name.isEmpty ? "unnamed room" : r.room.name): \(r.share == 0 ? "none" : r.share < 0.01 ? "under 1%" : "\(Int((r.share * 100).rounded()))%")") }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Rooms' sides and the views are named by the page, so say when that isn't the real compass.
+    private static func trueNorth(_ north: Double) -> String {
+        north == 0 ? "True north is the top of the page." : "These tools call the top of the page north, but true north is turned \(Int(abs(north).rounded()))° \(north > 0 ? "clockwise" : "counterclockwise") from it."
+    }
+
     static func describe(_ editor: Editor, floor i: Int, called name: String) -> String {
         let d = editor.floors[i].drawing, u = editor.units, rooms = d.rooms, settled = { (s: Shape) in (s.settled ? ", settled" : ", pencil") + (s.locked ? ", locked" : "") }
         func size(_ v: Double) -> String { u.format(v) }
@@ -281,7 +310,7 @@ enum ClaudeTools {
         func called(_ r: Room) -> String { r.name.isEmpty ? "unnamed room" : r.name }
         func beyond(_ p: Point) -> String { rooms.first { $0.contains(p) }.map(called) ?? "outside" }
 
-        var out = ["Drawing \"\(name)\", floor \"\(editor.floors[i].name)\" (\(i + 1) of \(editor.floors.count), counting up)\(i == editor.floor ? "" : ", not the one showing"). x runs east, y runs south."]
+        var out = ["Drawing \"\(name)\", floor \"\(editor.floors[i].name)\" (\(i + 1) of \(editor.floors.count), counting up)\(i == editor.floor ? "" : ", not the one showing"). x runs east, y runs south." + (editor.setup.north == 0 ? "" : " " + trueNorth(editor.setup.north))]
         var reached: Set<String> = []
         let walls = d.shapes.filter { $0.kind == .wall && $0.length > 0 }, openings = d.shapes.filter(\.isOpening)
         var openingLines: [String] = []

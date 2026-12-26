@@ -31,6 +31,9 @@ public struct Setup: Codable, Equatable {
     public var look = Look.asMarked
     /// Shows every shape's sizes, not only the ones marked.
     public var showSizes = false
+    /// For real sunlight in the 3/4 view: degrees north of the equator, and how far true north is turned clockwise from the top of the page.
+    public var latitude = 40.0
+    public var north = 0.0
 
     public init(_ project: Project) {
         self.project = project
@@ -47,6 +50,8 @@ public struct Setup: Codable, Equatable {
         wallThickness = try c.decodeIfPresent(Double.self, forKey: .wallThickness) ?? 4.5
         look = try c.decodeIfPresent(Look.self, forKey: .look) ?? .asMarked
         showSizes = try c.decodeIfPresent(Bool.self, forKey: .showSizes) ?? false
+        latitude = try c.decodeIfPresent(Double.self, forKey: .latitude) ?? 40
+        north = try c.decodeIfPresent(Double.self, forKey: .north) ?? 0
     }
 
     public var hasWalls: Bool { project == .house }
