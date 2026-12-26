@@ -625,4 +625,53 @@ final class EditorTests {
         #expect(d.writableTypes(for: .saveOperation) == [SketchDocument.oldFileType])
         #expect(d.writableTypes(for: .saveAsOperation) == [SketchDocument.fileType])
     }
+
+    @Test func theStandingHouseIsShadedAndQuick() throws {
+        let editor = Editor(showsStart: false)
+        editor.canvasSize = CGSize(width: 1100, height: 720)
+        editor.start(Setup(.house))
+        func run(_ tool: String, _ a: [String: Any]) throws { _ = try ClaudeTools.run(tool, a, on: editor, called: "Test") }
+        func room(_ n: String, _ w: String, _ d: String, _ by: String? = nil, _ side: String = "east") -> [String: Any] {
+            ["name": n, "width": w, "depth": d].merging(by.map { ["next_to": $0, "side": side] } ?? [:]) { a, _ in a }
+        }
+        func hole(_ t: String, _ r: String, _ s: String, _ w: String) -> [String: Any] { ["type": t, "room": r, "side": s, "width": w] }
+        try run("add_rooms", ["rooms": [room("Living", "16 ft", "17 ft"), room("Stairs", "3 ft 6 in", "17 ft", "Living"), room("Kitchen", "12 ft", "17 ft", "Stairs")]])
+        try run("add_stairs", ["room": "Stairs", "up": "north"])
+        try run("add_openings", ["openings": [hole("door", "Living", "south", "3 ft"), hole("window", "Living", "west", "6 ft"), hole("window", "Kitchen", "south", "4 ft"),
+                                              hole("window", "Kitchen", "east", "5 ft"), ["type": "door", "room": "Stairs", "side": "west", "from_corner": "14 ft"], ["type": "door", "room": "Stairs", "side": "east", "from_corner": "14 ft"]]])
+        try run("add_floor", ["name": "Upstairs"])
+        try run("add_rooms", ["rooms": [room("Bedroom", "16 ft", "17 ft"), room("Stairs", "3 ft 6 in", "17 ft", "Bedroom"), room("Bath", "12 ft", "8 ft", "Stairs")]])
+        try run("add_openings", ["openings": [hole("window", "Bedroom", "south", "5 ft"), hole("window", "Bedroom", "west", "5 ft"), hole("window", "Bath", "south", "2 ft"), ["type": "door", "room": "Stairs", "side": "west", "from_corner": "1 ft"]]])
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+            let small = Editor(showsStart: false)
+            small.start(Setup(.blank))
+            var (box, disc) = (Shape(.rectangle, Point(0, 0), Point(6, 4)), Shape(.ellipse, Point(1, 5), Point(4, 8)))
+            (box.height, disc.height) = (3, 2)
+            small.edit { $0.add([box, disc]) }
+            small.togglePeek()
+            try Export.picture(of: small, paper: false)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stand-small.png"))
+            editor.go(to: 0)
+            editor.peek = Editor.Peek(corner: 0)
+            for (name, look) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+                let host = NSHostingView(rootView: ThreeQuarterView(editor: editor))
+                (host.appearance, host.frame) = (NSAppearance(named: look), CGRect(x: 0, y: 0, width: 1100, height: 720))
+                window.contentView = host
+                settle()
+                let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stand-\(name).png"))
+            }
+        }
+        for (all, floor) in [(true, 1), (false, 0), (false, 1)] {
+            editor.peek = nil
+            editor.go(to: floor)
+            for corner in 0..<4 {
+                editor.peek = Editor.Peek(corner: corner, allFloors: all)
+                var png: Data?
+                let took = ContinuousClock().measure { png = Export.picture(of: editor, paper: false) }
+                #expect(png != nil && took < .milliseconds(1500), "\(took)")
+                if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stand-\(all ? "all" : "f\(floor)")-\(corner).png")) }
+            }
+        }
+    }
 }

@@ -7,10 +7,10 @@ struct ThreeQuarterView: View {
     @ObservedObject var editor: Editor
 
     var body: some View {
-        let peek = editor.peek ?? .init()
-        Picture(faces: editor.peekFaces, setup: editor.setup)
+        let peek = editor.peek ?? .init(), faces = editor.peekFaces
+        Picture(faces: faces, setup: editor.setup)
             .overlay {
-                if editor.peekFaces.isEmpty { Text("Nothing on this floor to show yet.").font(.title3).foregroundStyle(.secondary) }
+                if faces.isEmpty { Text("Nothing on this floor to show yet.").font(.title3).foregroundStyle(.secondary) }
             }
             .overlay(alignment: .top) {
                 HStack(spacing: 14) {

@@ -40,6 +40,24 @@ public struct Room {
 extension Drawing {
     /// Every closed space, named by the words written in it.
     public var rooms: [Room] {
+        var found = loops().compactMap { loop in
+            Room.area(loop.map(\.p)) > 1 ? Self.inset(loop).map { Room(inside: $0, middle: loop.map(\.p)) } : nil
+        }.filter { Room.area($0.inside) > 1 }
+        let words = shapes.filter { $0.kind == .text }
+        for i in found.indices {
+            found[i].name = words.filter { found[i].contains($0.center) }.map { $0.text.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " / ")
+        }
+        return found.sorted { ($0.min.y.rounded(), $0.min.x) < ($1.min.y.rounded(), $1.min.x) }
+    }
+
+    /// Outlines of everything the walls close in, out to the outside of the walls.
+    var footprints: [[Point]] {
+        // The loop around the outside runs the other way, so moving it "in" moves it out.
+        loops().filter { Room.area($0.map(\.p)) < -1 }.compactMap(Self.inset).map { $0.reversed() }
+    }
+
+    /// Every way around the walls, turning as tightly as possible: once around each room, and once around the outside.
+    private func loops() -> [[(p: Point, thickness: Double)]] {
         let walls = shapes.filter { $0.kind == .wall && $0.length > 0 }
         var nodes: [Point] = [], next: [[Int: Double]] = []
         func node(_ p: Point) -> Int {
@@ -73,7 +91,7 @@ extension Drawing {
         let turns = next.indices.map { i in
             next[i].keys.sorted { atan2(nodes[$0].y - nodes[i].y, nodes[$0].x - nodes[i].x) < atan2(nodes[$1].y - nodes[i].y, nodes[$1].x - nodes[i].x) }
         }
-        var seen: Set<[Int]> = [], found: [Room] = []
+        var seen: Set<[Int]> = [], found: [[(p: Point, thickness: Double)]] = []
         for i in next.indices {
             for j in turns[i] where !seen.contains([i, j]) {
                 var loop: [(p: Point, thickness: Double)] = [], (a, b) = (i, j)
@@ -82,16 +100,10 @@ extension Drawing {
                     let around = turns[b], k = around.firstIndex(of: a)!
                     (a, b) = (b, around[(k + around.count - 1) % around.count])
                 }
-                // The loop around the outside runs the other way.
-                guard Room.area(loop.map(\.p)) > 1, let inside = Self.inset(loop) else { continue }
-                found.append(Room(inside: inside, middle: loop.map(\.p)))
+                found.append(loop)
             }
         }
-        let words = shapes.filter { $0.kind == .text }
-        for i in found.indices {
-            found[i].name = words.filter { found[i].contains($0.center) }.map { $0.text.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " / ")
-        }
-        return found.sorted { ($0.min.y.rounded(), $0.min.x) < ($1.min.y.rounded(), $1.min.x) }
+        return found
     }
 
     /// Moves every side in by half its wall.
@@ -110,7 +122,7 @@ extension Drawing {
                 corners += [s.b, t.a]  // a thick wall carrying on as a thin one
             }
         }
-        return corners.count > 2 && Room.area(corners) > 1 ? corners : nil
+        return corners.count > 2 ? corners : nil
     }
 
     /// The wall on one side of a room: its inside face, and how far that runs. If a side has steps, the outermost part.

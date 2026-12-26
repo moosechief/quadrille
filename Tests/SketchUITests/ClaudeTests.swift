@@ -136,6 +136,31 @@ struct ClaudeTests {
         #expect(try run("get_drawing").contains("Rooms"))
     }
 
+    @Test func claudeCanSeeTheHouseStandingUp() throws {
+        try run("add_rooms", ["rooms": [["name": "Hall", "width": "12 ft", "depth": "17 ft"]]])
+        // A window on the south wall and nothing on the north, so the views have to differ in the right way.
+        try run("add_openings", ["openings": [["type": "window", "room": "Hall", "side": "south", "width": "6 ft"]]])
+        try run("add_stairs", ["room": "Hall", "up": "north"])
+        try run("add_floor", ["name": "Upstairs"])
+        try run("add_rooms", ["rooms": [["name": "Landing", "width": "12 ft", "depth": "17 ft"]]])
+        func look(_ a: [String: Any]) throws -> ClaudeTools.Answer { try ClaudeTools.run("get_picture", a, on: editor, called: "Test") }
+        var seen: Set<Data> = []
+        for view in ["southeast", "southwest", "northwest", "northeast"] {
+            for floor in [nil, "Floor 1", "Upstairs"] {
+                var a: [String: Any] = ["view": view]
+                a["floor"] = floor
+                let said = try look(a), png = try #require(said.picture), rep = try #require(NSBitmapImageRep(data: png))
+                #expect(said.text.contains(view) && said.text.contains(floor ?? "all floors"))
+                #expect(max(rep.pixelsWide, rep.pixelsHigh) < 1500)
+                seen.insert(png)
+                if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-\(view)-\(floor ?? "all").png")) }
+            }
+        }
+        #expect(seen.count == 12)
+        #expect(editor.peek == nil && editor.floor == 1, "looking doesn't change what the person sees")
+        #expect(throws: (any Error).self) { try look(["view": "north"]) }
+    }
+
     @Test func picturesAreASizeClaudeCanSee() throws {
         try plan()
         let png = try #require(try ClaudeTools.run("get_picture", [:], on: editor, called: "Test").picture)

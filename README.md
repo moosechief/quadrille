@@ -9,7 +9,7 @@ Graph paper for the Mac, where every line has a real size. Sketch first, then ty
 - **Rough until settled.** Shapes look hand-drawn until you give them a size, then turn clean.
 - **Any size of project.** Houses with several floors, circuits on a 0.1" grid, or small parts down to 1/16".
 - **Square, dot and true isometric paper**, in feet and inches, metric or decimal inches.
-- **3/4 view.** See the plan standing up, from any of four corners.
+- **3/4 view.** See the plan standing up, from any of four corners, with floors, sunlight and pencil shading.
 - **Export** a PNG, or a PDF at an exact scale that splits across sheets.
 
 ![The same plan in the 3/4 view](docs/three-quarter.png)
@@ -61,7 +61,7 @@ Claude's Mac app can read and draw house plans in Quadrille while you edit the s
 2. Open `build/Quadrille.mcpb` with the Claude app and choose Install.
 3. Ask for something: "Start a house drawing with a 12 by 14 kitchen and a dining room to the east."
 
-Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, doors, windows and stairs.
+Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, doors, windows and stairs, and can look at the plan from above or in the 3/4 view.
 
 The connection stays on your Mac, but whatever Claude reads from a drawing becomes part of that chat.
 

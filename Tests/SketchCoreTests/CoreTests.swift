@@ -245,7 +245,7 @@ final class CoreTests {
         for p in [Point(2.25, 2.25), Point(117.75, 93.75), Point(-2.25, -2.25)] { #expect(c.contains { $0.isNear(p) }, "\(p)") }
     }
 
-    @Test func threeQuarterHeights() {
+    @Test func threeQuarterHeights() throws {
         var d = room()
         d.add([Shape(.window, on: d.shapes[0], along: 60)])
         d.shapes.append(Shape(.rectangle, Point(30, 30), Point(60, 50)))
@@ -255,7 +255,8 @@ final class CoreTests {
         #expect(one.filter { $0.shape == d.shapes[5].id }.flatMap(\.points).map(\.z).max() == 30)
         let glass = one.filter(\.isGlass).flatMap(\.points).map(\.z)
         #expect(glass.min() == 32 && glass.max() == 80)
-        #expect(Solids.picture(of: [d, d], corner: 2).flatMap(\.points).map(\.z).max() == 192)
+        let two = try #require(Solids.picture(of: [d, d], corner: 2).flatMap(\.points).map(\.z).max())
+        #expect(abs(two - (96 + 12 + 96)) < 1e-6, "\(two)")
     }
 
     /// Compares the painted order with a direct check of which face is nearest, at many spots and from all four corners.
@@ -294,6 +295,89 @@ final class CoreTests {
                 }
             }
             #expect(checked > 500 && wrong == 0, "corner \(corner): \(wrong) of \(checked)")
+        }
+    }
+
+    /// Compares each shadow with a ray from the spot toward the sun.
+    @Test func shadowsFallWhereTheSunIsBlocked() throws {
+        var d = room()
+        d.add([Shape(.wall, Point(60, 0), Point(60, 96)), Shape(.door, on: d.shapes[2], along: 40), Shape(.window, on: d.shapes[1], along: 48)])
+        var r = Shape(.rectangle, Point(20, 30), Point(45, 60))
+        (r.rotation, r.height) = (0.4, 30)
+        d.add([r, .stairs(at: Point(75, 5), width: 30, run: 80, up: .north)])
+        for corner in 0..<4 {
+            let s = Solids.standing([d, d], corner: corner)
+            var (lit, dark, wrong) = (0, 0, 0)
+            for f in s.faces where !f.isGlass && f.sunlight > 0.01 {
+                let (u, v) = f.axes, p = f.points[0]
+                func flat(_ q: Point3) -> Point { Point((q - p).dot(u), (q - p).dot(v)) }
+                func holds(_ loop: [Point], _ q: Point, _ slack: Double) -> Bool {
+                    let t = loop.indices.map { (loop[($0 + 1) % loop.count] - loop[$0]).cross(q - loop[$0]) / max((loop[($0 + 1) % loop.count] - loop[$0]).length, 1e-9) }
+                    return t.allSatisfy { $0 > slack } || t.allSatisfy { $0 < -slack }
+                }
+                let own = f.points.map(flat), shade = f.shadows.map { $0.map(flat) }
+                let (x0, x1) = (own.map(\.x).min()!, own.map(\.x).max()!), (y0, y1) = (own.map(\.y).min()!, own.map(\.y).max()!)
+                for i in 0..<9 {
+                    for j in 0..<9 {
+                        let q = Point(x0 + (x1 - x0) * (Double(i) + 0.43) / 9, y0 + (y1 - y0) * (Double(j) + 0.57) / 9)
+                        guard holds(own, q, 0.1) else { continue }
+                        let inside = shade.contains { holds($0, q, 0.1) }, near = shade.contains { holds($0, q, -0.1) }
+                        guard inside == near else { continue }  // on a shadow's very edge
+                        let from = p + u * q.x + v * q.y + f.normal * 0.05
+                        let blocked = s.blocks.contains { b in
+                            // The stretch of the ray that is between the block's heights, and inside each of its sides.
+                            var (t0, t1) = (max(0, (b.from - from.z) / Light.sun.z), (b.to - from.z) / Light.sun.z)
+                            let way = Room.area(b.loop) > 0 ? 1.0 : -1
+                            for k in b.loop.indices {
+                                let c = b.loop[k], side = (b.loop[(k + 1) % b.loop.count] - c) * way
+                                let start = side.cross(Point(from.x, from.y) - c), slope = side.cross(Point(Light.sun.x, Light.sun.y))
+                                if abs(slope) < 1e-12 { if start <= 0 { return false } } else if slope > 0 { t0 = max(t0, -start / slope) } else { t1 = min(t1, -start / slope) }
+                            }
+                            return t1 - t0 > 1e-6
+                        }
+                        if inside { dark += 1 } else { lit += 1 }
+                        if blocked != inside { wrong += 1 }
+                    }
+                }
+            }
+            #expect(lit > 300 && dark > 300 && wrong == 0, "corner \(corner): \(wrong) wrong of \(lit) lit and \(dark) dark")
+        }
+    }
+
+    @Test func floorsFillTheHouseAndOpenForStairs() throws {
+        var d = Drawing(), up = Drawing()
+        for i in 0..<2 {
+            var f = Drawing()
+            try f.addRoom(at: Point(0, 0), width: 144, depth: 200, thickness: 4.5)
+            if i == 0 { f.add([.stairs(at: Point(50, 40), up: .north)]); d = f } else { up = f }
+        }
+        #expect(d.footprints.count == 1 && abs(Room.area(d.footprints[0]) - 153 * 209) < 0.01)
+        func top(_ z: Double, _ faces: [Face]) -> Double {
+            faces.filter { !$0.isGround && $0.isLevelGround && $0.points.allSatisfy { abs($0.z - z) < 1e-6 } }.reduce(0) { $0 + abs(Room.area($1.points.map { Point($0.x, $0.y) })) }
+        }
+        let both = Solids.picture(of: [d, up], corner: 1)
+        #expect(abs(top(0, both) - 153 * 209) < 0.1)
+        // The stairs climb 9 feet, so that is where the next floor is, less the opening.
+        #expect(abs(top(108, both) - (153 * 209 - 36 * 130)) < 0.1)
+        #expect(abs(top(0, Solids.picture(of: [up], over: d, corner: 0)) - (153 * 209 - 36 * 130)) < 0.1)
+        #expect(Solids.picture(of: [Drawing()], corner: 0).isEmpty)
+    }
+
+    @Test func uprightLinesShowOnlyWhereTheHouseTurns() throws {
+        var d = Drawing()
+        try d.addRoom(at: Point(0, 0), width: 100, depth: 100, thickness: 4)
+        try d.addRoom(at: Point(104, 0), width: 80, depth: 100, thickness: 4)
+        let walls = Set(d.shapes.map(\.id))
+        for corner in 0..<4 {
+            var spots: Set<String> = []
+            for f in Solids.picture(of: [d], corner: corner) where walls.contains(f.shape) && !f.isLevelGround {
+                for i in f.points.indices where f.edges[i] {
+                    let (p, q) = (f.points[i], f.points[(i + 1) % f.points.count])
+                    if abs(p.z - q.z) > 1 { spots.insert("\(Int(p.x.rounded())) \(Int(p.y.rounded()))") }
+                }
+            }
+            // Three of the four outer corners can be seen, and nothing where the rooms meet.
+            #expect(spots.count == 3, "\(spots)")
         }
     }
 }

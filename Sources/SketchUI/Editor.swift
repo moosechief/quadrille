@@ -160,7 +160,7 @@ public final class Editor: ObservableObject {
     var isDrawing: Bool { choosing == nil && peek == nil }
     var peekFaces: [Face] {
         guard let p = peek else { return [] }
-        return Solids.picture(of: p.allFloors ? floors.map(\.drawing) : [drawing], corner: p.corner)
+        return p.allFloors ? Solids.picture(of: floors.map(\.drawing), corner: p.corner) : Solids.picture(of: [drawing], over: floorBelow, corner: p.corner)
     }
     var floorBelow: Drawing? { floor > 0 ? floors[floor - 1].drawing : nil }
     var selected: Shape? { selection.count == 1 ? drawing[selection.first!] : nil }

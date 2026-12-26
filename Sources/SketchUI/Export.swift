@@ -9,11 +9,16 @@ enum Export {
     /// PNG of the open floor, or of the 3/4 view if that is showing. Always on white, whatever the Mac's appearance.
     static func picture(of editor: Editor, paper: Bool) -> Data? {
         if editor.peek != nil {
-            let faces = editor.peekFaces, size = CGSize(width: 1400, height: 1000)
-            guard let r = Renderer.framing(faces, size: size, margin: 40, setup: editor.setup) else { return nil }
-            return png(size) { r.draw(faces) }
+            return standing(editor.peekFaces, setup: editor.setup)
         }
         return plan(editor.drawing, setup: editor.setup, paper: paper)
+    }
+
+    /// PNG of the 3/4 view. `sharpness` is pixels per point.
+    static func standing(_ faces: [Face], setup: Setup, sharpness: Double = 2) -> Data? {
+        let size = CGSize(width: 1400, height: 1000)
+        guard let r = Renderer.framing(faces, size: size, margin: 40, setup: setup) else { return nil }
+        return png(size, sharpness) { r.draw(faces) }
     }
 
     /// PNG of one floor from above, with the floor below showing through if it is given. `sharpness` is pixels per point.

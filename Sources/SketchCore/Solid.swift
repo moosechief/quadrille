@@ -18,12 +18,10 @@ public struct Face {
     public var edges: [Bool]
     public var isGlass = false
     public var shape: UUID
+    public var isGround = false
+    /// Where other things keep the sun off it. See `Light.shadows`.
+    public var shadows: [[Point3]] = []
     var normal = Point3(0, 0, 1)
-
-    /// 0 dark ... 1 light. Tops are lightest, and the two visible sides differ so corners read.
-    public var shade: Double {
-        normal.z * normal.z + normal.x * normal.x * (normal.x > 0 ? 0.8 : 0.7) + normal.y * normal.y * (normal.y > 0 ? 0.62 : 0.7)
-    }
 
     /// Whether two faces lie in the same plane, like the tops of joined walls.
     public func isLevel(with o: Face) -> Bool {
@@ -39,39 +37,115 @@ public struct Face {
 public struct Solids {
     /// The projection above looks along this direction, back toward the viewer.
     static let viewer = Point3(1, 1, 1)
-    private var faces: [Face] = []
+    private(set) var faces: [Face] = []
+    private(set) var blocks: [Block] = []
     private let turn: Int
 
     /// `corner` 0...3 picks which corner of the drawing is nearest. Floors stack, lowest first.
-    public static func picture(of floors: [Drawing], corner: Int) -> [Face] {
-        var s = Solids(turn: ((corner % 4) + 4) % 4)
-        var base = 0.0
-        for d in floors {
-            s.add(d, at: base)
-            base += d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
-        }
-        return sorted(s.faces)
+    /// `below` is the floor under the lowest one shown, for the opening its stairs come up through.
+    public static func picture(of floors: [Drawing], over below: Drawing? = nil, corner: Int) -> [Face] {
+        sorted(standing(floors, over: below, corner: corner).faces)
     }
 
-    /// The ground the lowest floor stands on, on screen. It lies under everything, so draw it first.
-    public static func ground(under faces: [Face]) -> [Point] {
+    static func standing(_ floors: [Drawing], over below: Drawing? = nil, corner: Int) -> Solids {
+        var s = Solids(turn: ((corner % 4) + 4) % 4), base = 0.0, under = below
+        for (i, d) in floors.enumerated() {
+            let thickness = under.map(Self.thickness) ?? usualThickness
+            if i > 0 { base += thickness }
+            s.addFloor(of: d, thickness: thickness, openings: under?.shapes.filter { $0.kind == .stairs && $0.isDrawable } ?? [], at: base)
+            s.add(d, at: base)
+            base += d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
+            under = d
+        }
+        s.addGround()
+        for i in s.faces.indices where !s.faces[i].isGlass { s.faces[i].shadows = Light.shadows(on: s.faces[i], from: s.blocks) }
+        return s
+    }
+
+    static let usualThickness = 12.0
+    /// Between a floor's walls and the floor above. Stairs say how thick that is: they climb right through it.
+    private static func thickness(above d: Drawing) -> Double {
+        let walls = d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
+        let climb = d.shapes.filter { $0.kind == .stairs }.map(\.height).max()
+        return climb.map { max(4, $0 - walls) } ?? usualThickness
+    }
+
+    /// What everything stands on, wide enough to catch the shadows.
+    private mutating func addGround() {
         let p = faces.flatMap(\.points)
-        guard let x0 = p.map(\.x).min(), let x1 = p.map(\.x).max(), let y0 = p.map(\.y).min(), let y1 = p.map(\.y).max() else { return [] }
-        let m = max(x1 - x0, y1 - y0) * 0.06
-        return [Point3(x0 - m, y0 - m, 0), Point3(x1 + m, y0 - m, 0), Point3(x1 + m, y1 + m, 0), Point3(x0 - m, y1 + m, 0)].map(Face.project)
+        guard let x0 = p.map(\.x).min(), let x1 = p.map(\.x).max(), let y0 = p.map(\.y).min(), let y1 = p.map(\.y).max(),
+              let z0 = p.map(\.z).min(), let z1 = p.map(\.z).max() else { return }
+        let m = max(x1 - x0, y1 - y0) * 0.06, reach = (z1 - z0) / Light.sun.z, sun = Light.sun
+        let loop = [Point(x0 - m - max(0, sun.x * reach), y0 - m - max(0, sun.y * reach)), Point(x1 + m - min(0, sun.x * reach), y0 - m - max(0, sun.y * reach)),
+                    Point(x1 + m - min(0, sun.x * reach), y1 + m - min(0, sun.y * reach)), Point(x0 - m - max(0, sun.x * reach), y1 + m - min(0, sun.y * reach))]
+        // A hair lower than the lowest things, which may be flat themselves.
+        let z = z0 - max(x1 - x0, y1 - y0) * 1e-4
+        faces.insert(Face(points: loop.map { Point3($0, z) }, edges: [false, false, false, false], shape: UUID(), isGround: true), at: 0)
+    }
+
+    private func spin(_ p: Point3) -> Point3 {
+        switch turn {
+        case 1: Point3(p.y, -p.x, p.z)
+        case 2: Point3(-p.x, -p.y, p.z)
+        case 3: Point3(-p.y, p.x, p.z)
+        default: p
+        }
+    }
+
+    private mutating func block(_ loop: [Point], _ from: Double, _ to: Double) {
+        guard to - from > 1e-6 else { return }
+        blocks.append(Block(loop: loop.map { let p = spin(Point3($0, 0)); return Point(p.x, p.y) }, from: from, to: to))
+    }
+
+    /// A slab under everything the walls close in, with openings where stairs come up from below.
+    private mutating func addFloor(of d: Drawing, thickness: Double, openings: [Shape], at z: Double) {
+        let id = UUID(), low = z - thickness
+        for loop in d.footprints {
+            var pieces = Self.convexPieces(loop).map { $0.map { loop[$0] } }
+            let holes = openings.map { Light.hull($0.corners) }.filter { h in
+                let c = h.reduce(Point(0, 0), +) * (1 / Double(h.count))
+                return Shape(polygon: loop).contains(c, slop: 0)
+            }
+            for h in holes { pieces = pieces.flatMap { Self.cut(h, from: $0) } }
+            for p in pieces {
+                let rim = p.indices.map { i in
+                    let q = p[(i + 1) % p.count]
+                    return holes.contains { h in h.indices.contains { p[i].distance(toSegment: h[$0], h[($0 + 1) % h.count]) < 0.01 && q.distance(toSegment: h[$0], h[($0 + 1) % h.count]) < 0.01 } }
+                }
+                face(p.map { Point3($0, z) }, rim, id)
+                block(p, low, z)
+            }
+            for (a, b) in zip(loop, loop.dropFirst() + loop.prefix(1)) { face([Point3(a, low), Point3(b, low), Point3(b, z), Point3(a, z)], [true, true, true, true], id) }
+            for h in holes { for (a, b) in zip(h, h.dropFirst() + h.prefix(1)) { face([Point3(b, low), Point3(a, low), Point3(a, z), Point3(b, z)], [true, true, true, true], id) } }
+        }
+    }
+
+    /// What is left of a convex piece around a convex hole.
+    static func cut(_ hole: [Point], from piece: [Point]) -> [[Point]] {
+        func keep(_ p: [Point], _ a: Point, _ d: Point) -> [Point] {
+            var out: [Point] = []
+            for i in p.indices {
+                let q = p[(i + 1) % p.count], s = d.cross(p[i] - a), t = d.cross(q - a)
+                if s >= 0 { out.append(p[i]) }
+                if s * t < 0 { out.append(p[i] + (q - p[i]) * (s / (s - t))) }
+            }
+            return out
+        }
+        func real(_ p: [Point]) -> Bool { p.count > 2 && abs(Room.area(p)) > 1e-3 }
+        var rest = piece, out: [[Point]] = []
+        for i in hole.indices {
+            let a = hole[i], d = hole[(i + 1) % hole.count] - a, off = keep(rest, a, d * -1)
+            if real(off) { out.append(off) }
+            rest = keep(rest, a, d)
+            if !real(rest) { return [piece] }
+        }
+        return out
     }
 
     private init(turn: Int) { self.turn = turn }
 
     private mutating func face(_ points: [Point3], _ edges: [Bool], _ id: UUID, glass: Bool = false, twoSided: Bool = false) {
-        var p = points.map { p -> Point3 in
-            switch turn {
-            case 1: Point3(p.y, -p.x, p.z)
-            case 2: Point3(-p.x, -p.y, p.z)
-            case 3: Point3(-p.y, p.x, p.z)
-            default: p
-            }
-        }
+        var p = points.map(spin)
         var e = edges, n = Point3(0, 0, 0)
         for i in p.indices { n = n + (p[i] - p[0]).cross(p[(i + 1) % p.count] - p[0]) }
         let size = n.dot(n).squareRoot()
@@ -94,9 +168,7 @@ public struct Solids {
             case .wall: addWall(s, in: d, at: z)
             case .rectangle: prism(s.corners, from: z, to: z + s.height, s.id)
             case .stairs:
-                // Floors are stacked by their walls, so stairs that climb through a floor's thickness stop at the top of the walls.
-                let walls = d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
-                addStairs(s, climb: walls > 0 ? min(walls, s.height) : s.height, at: z)
+                addStairs(s, climb: s.height, at: z)
             case .polygon: prism(s.points, from: z, to: z + s.height, s.id)
             case .ellipse:
                 let loop = (0..<40).map { i -> Point in
@@ -106,6 +178,7 @@ public struct Solids {
                 prism(loop, from: z, to: z + s.height, s.id, round: true)
             case .line where s.length > 0:
                 if s.height > 0 {
+                    block([s.a, s.b], z, z + s.height)
                     face([Point3(s.a, z), Point3(s.b, z), Point3(s.b, z + s.height), Point3(s.a, z + s.height)], [true, true, true, true], s.id, twoSided: true)
                 } else {
                     let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (hair / s.length)
@@ -122,6 +195,7 @@ public struct Solids {
         for i in 0..<(n - 1) {
             let (p, q) = s.across(Double(i) / Double(n - 1)), (t, r) = s.across(Double(i + 1) / Double(n - 1))
             let low = z + step * Double(i), top = low + step
+            block([p, q, r, t], z, top)
             face([Point3(p, low), Point3(q, low), Point3(q, top), Point3(p, top)], [true, true, true, true], s.id)
             // Each side in two pieces, so the outline follows the steps.
             let last = i == n - 2
@@ -149,6 +223,7 @@ public struct Solids {
         }
         let n = loop.count
         for t in Self.convexPieces(loop) {
+            block(t.map { loop[$0] }, z0, z1)
             face(t.map { Point3(loop[$0], z1) }, t.indices.map { (t[($0 + 1) % t.count] - t[$0] + n) % n == 1 }, id)
         }
     }
@@ -193,6 +268,19 @@ public struct Solids {
             reached = h.to
         }
 
+        func stand(_ t0: Double, _ t1: Double, _ from: Double, _ to: Double) {
+            guard t1 - t0 > 1e-6 else { return }
+            block([w.a + u * t0 - n * half, w.a + u * t1 - n * half, w.a + u * t1 + n * half, w.a + u * t0 + n * half], z + from, z + to)
+        }
+        var past = start
+        for h in holes {
+            stand(past, h.from, 0, top)
+            stand(h.from, h.to, 0, h.sill)
+            stand(h.from, h.to, h.head, top)
+            past = h.to
+        }
+        stand(past, end, 0, top)
+
         // Stretches of this wall's faces that run inside a wall at least as tall have no edge to draw.
         let others = d.shapes.filter { $0.kind == .wall && $0.id != w.id && $0.height >= top && $0.length > 0 }.map(d.outline)
         func buried(_ s: Double) -> [(Double, Double)] {
@@ -215,6 +303,12 @@ public struct Solids {
             return zip(stops, stops.dropFirst()).map { a, b in (a, !hidden.contains { $0.0 < (a + b) / 2 && (a + b) / 2 < $0.1 }) }
         }
 
+        /// Whether the face on side `s` really ends at `t`: not inside another wall, nor carried on by one.
+        func ends(_ t: Double, _ s: Double) -> Bool {
+            let out = t > w.length / 2 ? 0.05 : -0.05
+            func filled(_ t: Double, _ s: Double) -> Bool { others.contains { Shape(polygon: $0).contains(w.a + u * t + n * s, slop: 0) } }
+            return !filled(t - out, s * (1 + 0.05 / half)) && !filled(t + out, s * (1 - 0.05 / half))
+        }
         for s in [-half, half] {
             let hidden = buried(s)
             func side(_ tz: [(Double, Double, Bool)]) {
@@ -234,8 +328,8 @@ public struct Solids {
                     let zs = pts.map(\.1) + [top], show = pts.map(\.2)
                     return (0..<pts.count).reversed().map { (t, zs[$0 + 1], show[$0]) }
                 }
-                side(run(t0, t1, hidden).map { ($0.0, 0, $0.1) } + upright(t1, right, ext.b == 0, up: true)
-                    + run(t1, t0, hidden).map { ($0.0, top, $0.1) } + upright(t0, left, ext.a == 0, up: false))
+                side(run(t0, t1, hidden).map { ($0.0, 0, $0.1) } + upright(t1, right, ends(t1, s), up: true)
+                    + run(t1, t0, hidden).map { ($0.0, top, $0.1) } + upright(t0, left, ends(t0, s), up: false))
             }
             var at0 = start
             for (i, h) in holes.enumerated() {
@@ -267,8 +361,8 @@ public struct Solids {
         cap(from, end, open, ext.b == 0)
 
         let all = [true, true, true, true]
-        face([at(start, half, 0), at(start, -half, 0), at(start, -half, top), at(start, half, top)], ext.a == 0 ? all : [false, false, false, false], w.id)
-        face([at(end, -half, 0), at(end, half, 0), at(end, half, top), at(end, -half, top)], ext.b == 0 ? all : [false, false, false, false], w.id)
+        if ends(start, half) || ends(start, -half) { face([at(start, half, 0), at(start, -half, 0), at(start, -half, top), at(start, half, top)], ext.a == 0 ? all : [false, false, false, false], w.id) }
+        if ends(end, half) || ends(end, -half) { face([at(end, -half, 0), at(end, half, 0), at(end, half, top), at(end, -half, top)], ext.b == 0 ? all : [false, false, false, false], w.id) }
         for h in holes {
             face([at(h.from, -half, h.sill), at(h.from, half, h.sill), at(h.from, half, h.head), at(h.from, -half, h.head)], all, w.id)
             face([at(h.to, half, h.sill), at(h.to, -half, h.sill), at(h.to, -half, h.head), at(h.to, half, h.head)], all, w.id)

@@ -56,6 +56,18 @@ enum ClaudeTools {
         case "get_drawing":
             return Answer(text: describe(editor, floor: i, called: name))
         case "get_picture":
+            let view = a["view"] as? String ?? "above"
+            if view != "above" {
+                // In the order the 3/4 view turns through them.
+                let corners = ["southeast", "southwest", "northwest", "northeast"]
+                guard let corner = corners.firstIndex(of: view) else { throw Refusal("view has to be above, \(corners.joined(separator: ", ")).") }
+                // One floor if it was named, else the whole house.
+                let one = a["floor"] != nil || editor.floors.count == 1
+                let faces = one ? Solids.picture(of: [editor.floors[i].drawing], over: i > 0 ? editor.floors[i - 1].drawing : nil, corner: corner)
+                    : Solids.picture(of: editor.floors.map(\.drawing), corner: corner)
+                guard let png = Export.standing(faces, setup: editor.setup, sharpness: 1) else { throw Refusal("There is nothing standing to show yet.") }
+                return Answer(text: "\"\(name)\", \(one ? editor.floors[i].name : "all floors"), standing up without a roof, seen from the \(view) and above.", picture: png)
+            }
             let below = i > 0 ? editor.floors[i - 1] : nil
             guard let png = Export.plan(editor.floors[i].drawing, over: below?.drawing, setup: editor.setup, paper: true, sharpness: 1) else { throw Refusal("That floor is empty.") }
             let faint = below.map { $0.drawing.shapes.isEmpty ? "" : " \($0.name), the floor below, shows through faintly." } ?? ""
