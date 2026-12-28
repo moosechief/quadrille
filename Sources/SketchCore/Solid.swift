@@ -62,6 +62,8 @@ public struct Solids {
     private(set) var closed: [Drawing] = []
     /// Planes that cut off whatever is being added, and the way the wall being cut runs.
     private var trims: [Half] = [], trimAlong = Point(1, 0), trimmed = UUID()
+    /// The shapes of windows being cut out of a wall, as the planes around convex pieces of them.
+    private var voids: [[Half]] = []
     /// Toward the sun, turned the same way as the faces.
     private(set) var sun = Light.sun
     private let turn: Int
@@ -291,9 +293,12 @@ public struct Solids {
     private mutating func roofBlock(_ plan: [Point], _ r: RoofFrame, _ i: Int, _ foot: [Half], _ holes: [[Half]]) {
         let z = plan.flatMap { [r.height(i, $0, 0), r.height(i, $0, r.rise)] }
         func part(_ more: [Half]) -> Block { Block(loop: plan.map(flatSpin), from: z.min()!, to: z.max()!, cuts: ([r.top[i], -r.underside[i]] + foot + more).map(spin)) }
-        // Around each skylight, a piece on every side of it.
-        let around = holes.reduce([[]]) { all, h in all.flatMap { (cuts: [Half]) in part(cuts + h).isEmpty ? [cuts] : h.indices.map { k in cuts + h[..<k] + [-h[k]] } } }
-        roofBlocks += around.map(part).filter { !$0.isEmpty }
+        roofBlocks += Self.around(holes) { part($0).isEmpty }.map(part).filter { !$0.isEmpty }
+    }
+
+    /// What is left around some convex holes, as the planes that cut each piece: one on every side of every hole.
+    private static func around(_ holes: [[Half]], isEmpty: ([Half]) -> Bool) -> [[Half]] {
+        holes.reduce([[]]) { all, h in all.flatMap { (cuts: [Half]) in isEmpty(cuts + h) ? [cuts] : h.indices.map { k in cuts + h[..<k] + [-h[k]] } } }
     }
 
     /// The planes around a convex outline.
@@ -449,7 +454,10 @@ public struct Solids {
         guard to - from > 1e-6 else { return }
         let b = Block(loop: loop.map(flatSpin), from: from, to: to, cuts: trims.map(spin))
         guard !b.isEmpty else { return }
-        blocks.append(b)
+        if voids.isEmpty { blocks.append(b) } else {
+            func part(_ more: [Half]) -> Block { Block(loop: loop.map(flatSpin), from: from, to: to, cuts: (trims + more).map(spin)) }
+            blocks += Self.around(voids) { part($0).isEmpty }.map(part).filter { !$0.isEmpty }
+        }
         // Where a slope cuts it, close it with a sloping top.
         guard !trims.isEmpty else { return }
         let solid = Sheet.solid(loop, from, to, trims)
@@ -513,8 +521,9 @@ public struct Solids {
     private init(turn: Int) { self.turn = turn }
 
     private mutating func face(_ points: [Point3], _ edges: [Bool], _ id: UUID, glass: Bool = false, twoSided: Bool = false) {
-        guard !trims.isEmpty else { return place(points, edges, id, glass: glass, twoSided: twoSided) }
-        if let s = Sheet(points: points, edges: edges).within(trims, edge: !glass) { place(s.points, s.edges, id, glass: glass, twoSided: twoSided) }
+        guard !trims.isEmpty || !voids.isEmpty else { return place(points, edges, id, glass: glass, twoSided: twoSided) }
+        guard let whole = Sheet(points: points, edges: edges).within(trims, edge: !glass) else { return }
+        for s in voids.reduce([whole], { all, h in all.flatMap { $0.minus(h, edge: !glass) } }) { place(s.points, s.edges, id, glass: glass, twoSided: twoSided) }
     }
 
     private mutating func extend(_ points: [Point3]) {
@@ -644,8 +653,27 @@ public struct Solids {
         let ext = d.extensions(of: w), start = -ext.a, end = w.length + ext.b
         func at(_ t: Double, _ s: Double, _ h: Double) -> Point3 { Point3(w.a + u * t + n * s, z + h) }
 
+        // Windows that aren't rectangles are cut out of the finished wall. Everything else is built around.
+        let odd = d.shapes.filter { $0.host == w.id && $0.isOdd }.map(\.pane)
+        func pieces(_ pane: [Point]) -> [[Point]] { Self.convexPieces(pane).map { $0.map { pane[$0] } } }
+        voids = odd.flatMap(pieces).map { p in
+            zip(p, p.dropFirst() + p.prefix(1)).map { a, b in let e = (b - a) * (1 / max((b - a).length, 1e-9)); return Half(Point3(u * e.y, -e.x), through: at(a.x, 0, a.y)) }
+        }
+        defer {
+            voids = []
+            let rest = trims
+            trims.append(Half(Point3(0, 0, 1), z + top))
+            for pane in odd {
+                for (a, b) in zip(pane, pane.dropFirst() + pane.prefix(1)) where (b - a).length > 1e-6 {
+                    face([at(b.x, -half, b.y), at(a.x, -half, a.y), at(a.x, half, a.y), at(b.x, half, b.y)], [true, true, true, true], w.id)
+                }
+                for p in pieces(pane) { face(p.map { at($0.x, 0, $0.y) }, p.map { _ in false }, w.id, glass: true, twoSided: true) }
+            }
+            trims = rest
+        }
+
         struct Hole { var from, to, sill, head: Double }
-        let holes = d.shapes.filter { $0.host == w.id }.compactMap { o -> Hole? in
+        let holes = d.shapes.filter { $0.host == w.id && !$0.isOdd }.compactMap { o -> Hole? in
             let sill = min(max(o.lift, 0), top)
             let h = Hole(from: max(o.along - o.span / 2, start), to: min(o.along + o.span / 2, end), sill: sill, head: min(sill + o.height, top))
             return h.to > h.from && h.head > h.sill ? h : nil

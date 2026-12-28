@@ -269,11 +269,31 @@ enum ClaudeTools {
         let sill = try length(a, "sill", signed: true), height = try length(a, "height")
         if kind == .door, sill != nil { throw Refusal("a door has no sill") }
         if let sill, sill < 0 { throw Refusal("sill has to be 0 or more") }
-        let new = try d.addOpening(kind, in: r, side(a), to: other, near: length(a, "from_corner", signed: true), width: length(a, "width") ?? (kind == .door ? 32 : 36), height: height, sill: sill,
+        let corners = try (a["corners"] as? [[String: Any]]).map { try $0.map { Point(try length($0, "along", signed: true) ?? 0, try length($0, "up", signed: true) ?? 0) } }, fill = try filling(a)
+        if kind == .door, corners != nil || fill != nil { throw Refusal("only a window can be another shape") }
+        if let corners, !Shape.isPane(corners) || corners.contains(where: { $0.y < 0 }) { throw Refusal("those corners don't make a window: it needs at least three, in order around it, 6 in or more each way, with no sides that cross") }
+        let around = corners.map { Box(around: $0) }
+        let new = try d.addOpening(kind, in: r, side(a), to: other, near: around?.x0 ?? length(a, "from_corner", signed: true), width: around?.width ?? length(a, "width") ?? (kind == .door ? 32 : 36), height: around?.height ?? height, sill: around?.y0 ?? sill,
                          hingeAtEnd: a["hinge"] as? String == "end", opensOut: a["opens"] as? String == "out")
-        if sill != nil || height != nil, let e = wall(of: new, d, editor, floor: i), let b = e.box(of: new), !e.holds(b) {
+        if let corners, let around, let w = new.host.flatMap({ d[$0] }) {
+            // Along the wall's own way, which can be the other one.
+            let isForward = try (w.b - w.a).dot(side(a).along) > 0
+            d.update([new.id]) { s in s.setPane(corners.map { Point(s.along + ($0.x - around.middle) * (isForward ? 1 : -1), $0.y) }) }
+        }
+        if let fill { try self.fill(new.id, fill, in: &d, editor, floor: i) }
+        if sill != nil || height != nil || corners != nil, let s = d[new.id], let e = wall(of: s, d, editor, floor: i), let b = e.box(of: s), !e.holds(b, s) {
             throw Refusal("that doesn't fit on the wall, which is \(UnitSystem.imperial.format(e.top(at: b.middle))) high there")
         }
+    }
+
+    private static func filling(_ a: [String: Any]) throws -> Bool? {
+        guard let said = a["fill"] else { return nil }
+        guard let how = said as? String, ["to_roof", "wall"].contains(how) else { throw Refusal("fill has to be to_roof or wall") }
+        return how == "wall"
+    }
+
+    private static func fill(_ id: UUID, _ wide: Bool, in d: inout Drawing, _ editor: Editor, floor i: Int) throws {
+        guard let s = d[id], let e = wall(of: s, d, editor, floor: i), let p = e.fill(s, wide: wide), e.reshape(id, to: p, in: &d) else { throw Refusal("there is no room to fill there") }
     }
 
     /// A spot in a room under one slope: the middle of the part of the room that slope is over. `faces` picks the slope.
@@ -315,7 +335,7 @@ enum ClaudeTools {
     }
 
     private static func check(_ to: Box, _ o: Shape, on e: Elevation) throws {
-        guard e.holds(to) else {
+        guard e.holds(to, o) else {
             throw Refusal("Nothing was changed. That doesn't fit on the \(e.isSlope ? "slope" : "wall"), which is \(e.isSlope ? UnitSystem.imperial.format(e.width) + " wide and " : "")\(UnitSystem.imperial.format(e.top(at: to.middle))) \(e.isSlope ? "long" : "high") there.")
         }
         if e.openings.contains(where: { $0.id != o.id && $0.box.x0 < to.x1 - 0.01 && $0.box.x1 > to.x0 + 0.01 && $0.box.y0 < to.y1 - 0.01 && $0.box.y1 > to.y0 + 0.01 }) {
@@ -337,13 +357,16 @@ enum ClaudeTools {
         if o.locked { throw Refusal("Nothing was changed. The person locked that \(o.kind.rawValue).") }
         try keepSettled([o], a)
         guard let e = wall(of: o, d, editor, floor: i), let was = e.box(of: o) else { throw Refusal("Nothing was changed. That wall is along the slope of an A-frame.") }
-        let shift = try length(a, "shift", signed: true), sill = try length(a, "sill", signed: true), width = try length(a, "width"), height = try length(a, "height")
-        guard shift != nil || sill != nil || width != nil || height != nil else { throw Refusal("Nothing was changed. Give a shift, sill, width or height.") }
+        let shift = try length(a, "shift", signed: true), sill = try length(a, "sill", signed: true), width = try length(a, "width"), height = try length(a, "height"), fill = try filling(a)
+        if fill != nil, o.kind != .window { throw Refusal("Nothing was changed. Only a window in a wall can be filled out.") }
+        guard fill != nil || shift != nil || sill != nil || width != nil || height != nil else { throw Refusal("Nothing was changed. Give a shift, sill, width, height or fill.") }
         if o.kind == .door, sill != nil { throw Refusal("Nothing was changed. A door has no sill.") }
         let middle = was.middle + (shift ?? 0) * east(e, o), w = width ?? was.width, y = sill ?? was.y0
         let to = Box(middle - w / 2, y, middle + w / 2, y + (height ?? was.height))
-        try check(to, o, on: e)
+        // A filled window is made to fit again, so only the rest has to be right as it is.
+        if fill == nil || to != was { try check(to, o, on: e) }
         e.put(o.id, at: to, in: &d)
+        if let fill { do { try self.fill(o.id, fill, in: &d, editor, floor: i) } catch { throw Refusal("Nothing was changed. \(error.localizedDescription.prefix(1).uppercased() + error.localizedDescription.dropFirst()).") } }
     }
 
     private static func addStairs(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms) throws {
@@ -560,6 +583,12 @@ enum ClaudeTools {
                 line += over >= o.height ? " (UNDER THE GROUND)" : " (THE GROUND outside is \(size(over)) above its bottom)"
             }
             line += ", \(size(o.height)) high" + (o.kind == .window ? ", sill \(o.lift < 0.01 ? "at the floor" : size(o.lift) + " up")" : "")
+            if o.isOdd {
+                // From the west or north end, whichever way the wall runs.
+                let run = o.b - o.a, isBack = abs(run.x) >= abs(run.y) ? run.x < 0 : run.y < 0
+                let corners = o.points.map { "(\(place((isBack ? 1 - $0.x : $0.x) * o.span)), \(place(o.lift + $0.y * o.height)))" }
+                line += ", not a rectangle: corners at \(corners.joined(separator: ", ")), measured from its \(abs(run.x) >= abs(run.y) ? "west" : "north") end and up from the floor"
+            }
             openingLines.append(line + settled(o))
         }
         let main = editor.floors.main, marks = house[main].grades

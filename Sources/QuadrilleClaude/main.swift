@@ -68,7 +68,7 @@ let tools: [[String: Any]] = [
                             "points": list(object(["x": text("With its unit."), "y": text("With its unit.")], ["x", "y"]))], ["drawing", "name", "kind"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "add_openings", "title": "Add doors and windows",
-     "description": "Puts doors and windows into the walls of rooms. All are added or none. To move or resize one, use change_opening.",
+     "description": "Puts doors and windows into the walls of rooms. For a window that isn't a rectangle, give its corners in order around it, instead of from_corner, width, height and sill; or let fill shape it. All are added or none. To move or resize one, use change_opening.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "openings": list(object([
         "type": text("", ["door", "window"]),
         "room": text("Room whose wall it goes in."),
@@ -78,6 +78,8 @@ let tools: [[String: Any]] = [
         "width": text("With its unit. Doors are 32 in and windows 36 in if left out."),
         "height": text("With its unit. Doors are 6 ft 8 in and windows 4 ft if left out."),
         "sill": text("Windows: height of the bottom above the floor, with its unit. 32 in if left out. In the end wall of an A-frame or above a loft it can be well over head height."),
+        "corners": list(object(["along": text("Distance from the same inside corner as from_corner."), "up": text("Height above the floor.")], ["along", "up"])),
+        "fill": text("Windows: to_roof carries it straight up to the roof, or to what is above it, with an even 6 in border, following the slope. wall also takes it out to both sides, as far as the slopes or the next door or window: with a low sill, the glass front of an A-frame.", ["to_roof", "wall"]),
         "opens": text("Doors: into the named room, or out of it. In if left out.", ["in", "out"]),
         "hinge": text("Doors: the hinge end; start is the west or north end. Start if left out.", ["start", "end"]),
      ], ["type", "room", "side"]))], ["drawing", "openings"]),
@@ -95,6 +97,7 @@ let tools: [[String: Any]] = [
      "inputSchema": object(["drawing": drawing, "floor": floor, "id": text("Its id from get_drawing."),
                             "shift": text("How far to slide it along the wall, east or south, with its unit; negative for west or north."),
                             "sill": text("Windows: height of the bottom above the floor, with its unit."), "width": text("With its unit. It stays centered."), "height": text("With its unit. The bottom stays put."),
+                            "fill": text("Windows in walls: to_roof carries it straight up to the roof with an even border, and wall takes it out to both sides as well. Do it again after the roof changes.", ["to_roof", "wall"]),
                             "person_asked": asked], ["drawing", "id"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": true]],
     ["name": "add_stairs", "title": "Add stairs",
@@ -212,7 +215,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.13.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.14.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

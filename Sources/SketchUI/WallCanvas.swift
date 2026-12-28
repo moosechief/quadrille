@@ -8,14 +8,41 @@ extension CanvasView {
         case draw(Point)
         case move(Point, UUID, Box, Drawing)
         case corner(Int, UUID, Box, Drawing)
+        /// One corner of a window that isn't a rectangle.
+        case point(Int, UUID, [Point], Drawing)
     }
 
     /// From the window to a spot on the wall.
     private func onWall(_ p: CGPoint) -> Point { let q = editor.toPaper(p); return Point(q.x, -q.y) }
 
-    func wallDown(_ screen: CGPoint, _ e: Elevation) {
+    /// Where the next corner of an odd-shaped window would go, on the paper. Shift runs it level, upright or along the slope.
+    func nextWallCorner(_ screen: CGPoint, _ e: Elevation, straight: Bool) -> Point {
+        if let first = editor.polygon.first {
+            let f = editor.toScreen(first)
+            if hypot(f.x - screen.x, f.y - screen.y) <= 10 { editor.caught = []; return first }
+        }
+        var p = caught(onWall(screen), e, except: nil)
+        if straight, let last = editor.polygon.last.map({ Point($0.x, -$0.y) }), (p - last).length > 0 {
+            let d = onWall(screen) - last, way = e.ways.max { abs($0.dot(d)) < abs($1.dot(d)) }!, g = editor.grid.snap
+            p = last + way * ((d.dot(way) / g).rounded() * g)
+            editor.caught = []
+        }
+        p = e.clamped(p)
+        return Point(p.x, -p.y)
+    }
+
+    func wallDown(_ screen: CGPoint, _ e: Elevation, clicks: Int, straight: Bool) {
         let p = onWall(screen)
         editor.caught = []
+        if editor.tool == .polygon {
+            editor.selection = []
+            let c = nextWallCorner(screen, e, straight: straight)
+            editor.caught = []
+            if editor.polygon.count > 2, clicks > 1 || c == editor.polygon[0] { return editor.finishPolygon() }
+            if editor.polygon.last != c { editor.polygon.append(c) }
+            editor.pointer = c
+            return
+        }
         guard editor.tool == .select else {
             editor.selection = []
             wallDrag = .draw(p)
@@ -23,11 +50,11 @@ extension CanvasView {
             return
         }
         if let s = editor.selected, !s.locked, let o = e.openings.first(where: { $0.id == s.id }),
-           let i = o.box.corners.firstIndex(where: { let c = editor.toScreen(Point($0.x, -$0.y)); return hypot(c.x - screen.x, c.y - screen.y) <= 9 }) {
-            wallDrag = .corner(i, s.id, o.box, editor.drawing)
+           let i = e.outline(of: s, in: o.box).firstIndex(where: { let c = editor.toScreen(Point($0.x, -$0.y)); return hypot(c.x - screen.x, c.y - screen.y) <= 9 }) {
+            wallDrag = s.isOdd ? .point(i, s.id, e.outline(of: s, in: o.box), editor.drawing) : .corner(i, s.id, o.box, editor.drawing)
             return
         }
-        guard let hit = e.openings.last(where: { $0.box.contains(p, slop: 4 / editor.zoom) }) else {
+        guard let hit = e.openings.last(where: { SketchCore.Shape(polygon: e.outline(of: editor.find($0.id), in: $0.box)).contains(p, slop: 4 / editor.zoom) }) else {
             editor.selection = []
             return
         }
@@ -48,7 +75,7 @@ extension CanvasView {
             }
             let x = [near(to.middle, lines.middles), near(to.x0, lines.sides), near(to.x1, lines.sides)].compactMap { $0 }.min { abs($0.by) < abs($1.by) }
             let y = isDoor ? nil : [near(to.y0, lines.heights), near(to.y1, lines.heights)].compactMap { $0 }.min { abs($0.by) < abs($1.by) }
-            let aim = to.moved(x?.by ?? grid(to.x0) - to.x0, isDoor ? was.y0 - to.y0 : y?.by ?? grid(to.y0) - to.y0), box = e.fit(aim, from: was)
+            let aim = to.moved(x?.by ?? grid(to.x0) - to.x0, isDoor ? was.y0 - to.y0 : y?.by ?? grid(to.y0) - to.y0), box = e.fit(aim, from: was, before[id])
             var next = before
             e.put(id, at: box, in: &next)
             editor.drawing = next
@@ -61,6 +88,10 @@ extension CanvasView {
             var next = before
             e.put(id, at: box, in: &next)
             editor.drawing = next
+        case .point(let i, let id, let was, let before):
+            var to = was, next = before
+            to[i] = e.clamped(caught(p, e, except: id))
+            if e.reshape(id, to: to, in: &next) { editor.drawing = next }
         case nil: break
         }
     }
@@ -74,7 +105,7 @@ extension CanvasView {
                 editor.tool = .select
             } else { NSSound.beep() }
             editor.draft = nil
-        case .move(_, _, _, let before), .corner(_, _, _, let before): editor.commit(from: before)
+        case .move(_, _, _, let before), .corner(_, _, _, let before), .point(_, _, _, let before): editor.commit(from: before)
         case nil: break
         }
         wallDrag = nil
@@ -108,7 +139,7 @@ extension CanvasView {
         }
         // The usual size moves over to where there is room for it.
         let room = [0, 6, -6, 12, -12, 24, -24, 36, -36].lazy.flatMap { dx in [0.0, -12, -24, -36].lazy.map { box.moved(Double(dx), isDoor ? 0 : max($0, -box.y0)) } }
-        let fits = abs(end.x - start.x) * editor.zoom < 8 ? room.first(where: e.holds) : e.holds(box) && box.width >= 6 && box.height >= 6 ? box : nil
+        let fits = abs(end.x - start.x) * editor.zoom < 8 ? room.first { e.holds($0) } : e.holds(box) && box.width >= 6 && box.height >= 6 ? box : nil
         // Where it doesn't fit, it stays as it was.
         guard let fits else { return }
         var s = e.opening(kind, fits, settled: e.isSettled)
@@ -130,9 +161,10 @@ extension CanvasView {
             line.lineWidth = 0.75
             line.stroke()
         }
+        drawPolygonInProgress()
         guard let one = editor.draft ?? editor.selected, let b = shown.first(where: { $0.id == one.id })?.box else { return }
         r.drawElevationSizes(one, b, typing: editor.typing)
-        if editor.draft == nil, !one.locked { b.corners.forEach { r.dot(editor.toScreen(Point($0.x, -$0.y))) } }
+        if editor.draft == nil, !one.locked { e.outline(of: one, in: b).forEach { r.dot(editor.toScreen(Point($0.x, -$0.y))) } }
     }
 }
 
@@ -161,7 +193,7 @@ extension Renderer {
             words("ground", Point(b.x + 12 / zoom, b.y + slope * 12 / zoom + 12 / zoom))
         }
         faint.setStroke()
-        for b in e.otherWalls + e.otherOpenings { line(b.corners, closed: true) }
+        for p in e.otherWalls.map(\.corners) + e.otherPanes { line(p, closed: true) }
         if e.roof.count > 1 { line(e.roof) }
         for c in e.crossings { line(c.corners, closed: true, dashed: true) }
         for s in e.stairs { line(s, closed: true, dashed: true) }
@@ -177,7 +209,7 @@ extension Renderer {
             stroke(s, ink, 2)
         }
         for (s, b) in openings {
-            let color = active.contains(s.id) ? accent : ink, c = b.corners.map { Point($0.x, -$0.y) }
+            let color = active.contains(s.id) ? accent : ink, c = e.outline(of: s, in: b).map { Point($0.x, -$0.y) }
             var frame = SketchCore.Shape(polygon: c)
             (frame.id, frame.settled) = (s.id, s.settled)
             paperColor.setFill()

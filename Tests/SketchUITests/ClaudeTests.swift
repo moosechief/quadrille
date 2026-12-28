@@ -241,6 +241,37 @@ struct ClaudeTests {
         #expect(!editor.drawing.shapes.contains { $0.kind == .skylight })
     }
 
+    @Test func claudeCanShapeWindows() throws {
+        try run("add_rooms", ["rooms": [["name": "Cabin", "width": "20 ft", "depth": "24 ft"]]])
+        try run("add_roof", ["shape": "a-frame", "ridge": "north-south"])
+        func corner(_ x: String, _ y: String) -> [String: Any] { ["along": x, "up": y] }
+        func window(_ more: [String: Any]) -> [String: Any] { ["openings": [["type": "window", "room": "Cabin", "side": "south"].merging(more) { $1 }]] }
+        // Corners read back as they were given, whichever way the wall runs.
+        for side in ["south", "north"] {
+            let said = try run("add_openings", window(["side": side, "corners": [corner("6 ft", "1 ft"), corner("10 ft", "1 ft"), corner("6 ft", "5 ft")]]))
+            #expect(said.contains("not a rectangle: corners at") && said.contains("(0, 5')") && !said.contains("(4', 5')"), "\(side) \(said)")
+            let s = try #require(editor.drawing.shapes.last { $0.kind == .window })
+            #expect(s.isOdd && abs(s.center.x - 96) < 0.01 && s.lift == 12, "\(s)")
+            try run("remove", ["ids": [ClaudeTools.short(s)]])
+        }
+        #expect(refusal("add_openings", window(["corners": [corner("6 ft", "1 ft"), corner("10 ft", "1 ft")]])).contains("at least three"))
+        #expect(refusal("add_openings", window(["corners": [corner("1 ft", "1 ft"), corner("10 ft", "1 ft"), corner("1 ft", "12 ft")]])).count > 0)
+        #expect(refusal("add_openings", window(["fill": "up"])).contains("to_roof or wall"))
+        #expect(refusal("add_openings", window(["type": "door", "fill": "wall"])).contains("only a window"))
+        // The all-glass front in one go.
+        try run("add_openings", window(["sill": "6 in", "height": "4 ft", "fill": "wall"]))
+        let front = try #require(editor.drawing.shapes.first { $0.kind == .window }), id = ClaudeTools.short(front)
+        #expect(front.isOdd && front.points.count == 3 && front.span > 180, "\(front)")
+        // A plain one, filled later.
+        try run("remove", ["ids": [id]])
+        try run("add_openings", window(["sill": "1 ft", "height": "4 ft", "width": "4 ft"]))
+        let plain = try #require(editor.drawing.shapes.first { $0.kind == .window })
+        try run("change_opening", ["id": ClaudeTools.short(plain), "fill": "to_roof"])
+        #expect(editor.drawing[plain.id]?.points.count == 5 && editor.drawing[plain.id]?.span == 48)
+        let look = try ClaudeTools.run("get_picture", ["view": "wall", "room": "Cabin", "side": "south"], on: editor, called: "Test")
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try look.picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-odd.png")) }
+    }
+
     @Test func claudeCanSetTheGround() throws {
         try plan()
         let main = editor.floors[editor.floor].name

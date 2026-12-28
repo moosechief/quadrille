@@ -70,7 +70,9 @@ public struct Drawing: Codable, Equatable {
     mutating func place(_ id: UUID, on wall: Shape, at p: Point, box: Box) {
         guard let i = shapes.firstIndex(where: { $0.id == id }), shapes[i].isOpening else { return }
         // On a wall that runs the other way, a door still opens as it did.
-        if let old = shapes[i].host.flatMap({ self[$0] }), (old.b - old.a).dot(wall.b - wall.a) < 0 { shapes[i].swing ^= 3 }
+        if let old = shapes[i].host.flatMap({ self[$0] }), (old.b - old.a).dot(wall.b - wall.a) < 0 {
+            if shapes[i].kind == .door { shapes[i].swing ^= 3 } else { shapes[i].mirror() }
+        }
         shapes[i].host = wall.id
         shapes[i].along = (p - wall.a).dot(wall.b - wall.a) / wall.length
         (shapes[i].span, shapes[i].height, shapes[i].lift) = (box.width, box.height, Swift.max(0, box.y0))

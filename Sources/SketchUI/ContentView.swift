@@ -15,13 +15,18 @@ struct ContentView: View {
             .overlay(alignment: .topLeading) {
                 if !editor.selection.isEmpty && editor.draft == nil {
                     SelectionPanel(editor: editor).padding(12).padding(.top, 52)
-                } else if [.line, .rectangle, .ellipse, .polygon].contains(editor.tool) {
+                } else if editor.facing == nil, [.line, .rectangle, .ellipse, .polygon].contains(editor.tool) {
                     LineOptions(editor: editor, heads: editor.tool == .line).padding(6).panel().padding(12).padding(.top, 52)
                 }
             }
             .overlay(alignment: .bottomLeading) { paperBar.padding(12) }
             .overlay(alignment: .bottomTrailing) {
                 if editor.facing == nil, editor.setup.hasWalls || editor.floors.count > 1 { FloorList(editor: editor).padding(12) }
+            }
+            .overlay(alignment: .bottom) {
+                if editor.facing != nil, editor.tool == .polygon {
+                    Text("Click each corner of the window. Click the first one again to finish.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 8).panel().padding(12)
+                }
             }
             .overlay {
                 if let hint {
@@ -69,7 +74,7 @@ struct ContentView: View {
     private var toolbar: some View {
         HStack(spacing: 2) {
             ForEach(editor.tools, id: \.self) { t in
-                let name = t.name(in: editor.setup.project).capitalized, key = t.key(in: editor.setup.project)
+                let name = editor.facing != nil && t == .polygon ? "Odd-Shaped Window" : t.name(in: editor.setup.project).capitalized, key = t.key(in: editor.setup.project)
                 Button {
                     editor.finishText()
                     editor.tool = t
@@ -324,6 +329,12 @@ private struct SelectionPanel: View {
                 let isRoof = s.kind == .roof || s.kind == .skylight
                 Button(s.kind == .wall ? "Face This Wall" : s.isOpening ? "Face Its Wall" : s.kind == .roof ? "Face This Roof" : "Face Its Slope") { editor.face(s); editor.focusCanvas() }.controlSize(.small)
                     .help(isRoof ? "See the slope straight on, to place skylights (or double-click it)" : "See the wall straight on, to place doors and windows (or double-click it)")
+            }
+            if editor.facing != nil, let s = editor.selected, s.kind == .window, !s.locked {
+                HStack {
+                    Button("Fill to Roof") { editor.fill(wide: false); editor.focusCanvas() }.help("Carry this window straight up to the roof, with an even border")
+                    Button("Fill Wall") { editor.fill(wide: true); editor.focusCanvas() }.help("Carry it out to the sides as well, up to the slopes or the next door or window")
+                }.controlSize(.small)
             }
             actions
         }

@@ -172,7 +172,7 @@ public final class Editor: ObservableObject {
         set { floors[floor].drawing = newValue }
     }
     var units: UnitSystem { setup.units }
-    var tools: [Tool] { facing == nil ? Tool.all(for: setup.project) : facing?.slope == nil ? [.select, .hand, .door, .window] : [.select, .hand, .window] }
+    var tools: [Tool] { facing == nil ? Tool.all(for: setup.project) : facing?.slope == nil ? [.select, .hand, .door, .window, .polygon] : [.select, .hand, .window] }
     var grid: Grid { Grid(pointsPerInch: zoom, units: units) }
     var snapper: Snapper {
         plainSnapper.catching(floor > 0 && setup.hasWalls ? Solids.loftGuides(floors.map(\.drawing), floor: floor, thickness: setup.wallThickness) : ([], []))
@@ -356,7 +356,7 @@ public final class Editor: ObservableObject {
     /// Whether another wall or side takes the place of this one.
     private func turn(to new: WallFace?) {
         guard let new, facing != nil else { return }
-        (facing, selection, typing) = (new, [], nil)
+        (facing, selection, typing, polygon, caught) = (new, [], nil, [], [])
         zoomToFit()
     }
     func turn(_ way: Int) {
@@ -522,7 +522,7 @@ public final class Editor: ObservableObject {
         if let e = elevation, let s = selected, let b = e.box(of: s) {
             // Beside the first one, on whichever side has room.
             let step = b.width + grid.step
-            guard let to = [step, -step, b.width, -b.width].map({ b.moved($0, 0) }).first(where: e.holds), var new = Drawing.copies(of: [s]).first else { return NSSound.beep() }
+            guard let to = [step, -step, b.width, -b.width].map({ b.moved($0, 0) }).first(where: { e.holds($0, s) }), var new = Drawing.copies(of: [s]).first else { return NSSound.beep() }
             new.host = s.host
             edit { d in d.add([new]); e.put(new.id, at: to, in: &d) }
             selection = [new.id]
@@ -614,7 +614,7 @@ public final class Editor: ObservableObject {
         let g = grid.snap
         if let e = elevation {
             return edit { d in
-                for o in e.openings where movable.contains(o.id) { e.put(o.id, at: e.fit(o.box.moved(dx * g, d[o.id]?.kind == .door ? 0 : -dy * g), from: o.box), in: &d) }
+                for o in e.openings where movable.contains(o.id) { e.put(o.id, at: e.fit(o.box.moved(dx * g, d[o.id]?.kind == .door ? 0 : -dy * g), from: o.box, d[o.id]), in: &d) }
             }
         }
         if let s = selected, s.kind == .skylight, !s.locked {
@@ -707,7 +707,23 @@ public final class Editor: ObservableObject {
 
     // MARK: Polygons and text
 
+    /// Glass up to the roof, or over the whole wall, from the selected window.
+    func fill(wide: Bool) {
+        guard let e = elevation, let s = selected, !s.locked, let p = e.fill(s, wide: wide) else { return NSSound.beep() }
+        typing = nil
+        edit { e.reshape(s.id, to: p, in: &$0) }
+    }
+
     func finishPolygon() {
+        if let e = elevation {
+            // A shape that can't be glass stays, to take back a corner with Delete.
+            guard var s = e.window(polygon.map { Point($0.x, -$0.y) }, settled: e.isSettled) else { return NSSound.beep() }
+            s.id = UUID()
+            edit { $0.add([s]) }
+            tool = .select
+            selection = [s.id]
+            return
+        }
         var s = Shape(polygon: polygon)
         s.style = lineStyle
         polygon = []

@@ -1036,7 +1036,7 @@ final class EditorTests {
         double(Point(30, south.a.y))
         var e: Elevation { editor.elevation! }
         #expect(editor.facing?.wall == south.id && e.isOutside && e.title == "South side" && e.openings.count == 2)
-        #expect(e.peak != nil && abs(e.peak! - e.width / 2) < 0.1 && e.height > 250 && e.ground!.0.y < -90 && editor.tools == [.select, .hand, .door, .window])
+        #expect(e.peak != nil && abs(e.peak! - e.width / 2) < 0.1 && e.height > 250 && e.ground!.0.y < -90 && editor.tools == [.select, .hand, .door, .window, .polygon])
         // Seen from the south, east is to the right.
         let pair = d.shapes.filter { $0.kind == .window }.sorted { $0.center.x < $1.center.x }, first = pair[0]
         #expect(abs(e.box(of: pair[1])!.x0 - e.box(of: first)!.x0 - pair[1].center.x + first.center.x) < 0.01)
@@ -1104,6 +1104,72 @@ final class EditorTests {
         try shot("wall-7-basement")
         editor.go(to: 1)
         #expect(editor.facing == nil)
+    }
+
+    @Test func oddWindowsOnAWall() throws {
+        hillside()
+        var d: Drawing { editor.drawing }
+        var e: Elevation { editor.elevation! }
+        let south = d.shapes.filter { $0.kind == .wall && min($0.a.y, $0.b.y) > 420 }[0]
+        editor.face(south)
+        let peak = e.peak!, count = d.shapes.count
+        func shape(_ id: UUID) -> [Point] { e.outline(of: d[id], in: e.box(of: d[id]!)!) }
+
+        // Corner by corner, closed on the first one.
+        press("p")
+        #expect(editor.tool == .polygon)
+        for p in [on(peak - 36, 150), on(peak + 36, 150)] { click(p) }
+        #expect(editor.polygon.count == 2 && d.shapes.count == count)
+        click(on(peak, 210))
+        try shot("odd-1-drawing")
+        click(on(peak - 36, 150))
+        let tri = try #require(editor.selected)
+        #expect(tri.isOdd && tri.host == south.id && editor.tool == .select && editor.polygon.isEmpty && shape(tri.id).count == 3, "\(tri)")
+        try shot("odd-2-drawn")
+        // A corner far outside stops at the slope, and one corner drags by itself.
+        let top = shape(tri.id).max { $0.y < $1.y }!
+        drag(on(top.x, top.y), on(top.x + 24, top.y - 12))
+        let moved = shape(tri.id)
+        #expect(moved.contains { abs($0.x - top.x - 24) < 7 && abs($0.y - top.y + 12) < 7 } && moved.filter { abs($0.y - 150) < 7 }.count == 2, "\(moved)")
+        editor.undo()
+        // All of it moves together.
+        let was = Box(around: shape(tri.id))
+        drag(on(was.middle, was.y0 + 10), on(was.middle, was.y0 - 20))
+        #expect(shape(tri.id).count == 3 && abs(Box(around: shape(tri.id)).y0 - was.y0 + 30) < 7)
+        // Escape gives up on one that isn't finished, and Delete takes back a corner.
+        press("p"); click(on(60, 24)); click(on(100, 24)); press("\u{7f}", code: 51)
+        #expect(editor.polygon.count == 1)
+        press("\u{1b}", code: 53)
+        #expect(editor.polygon.isEmpty && editor.facing != nil)
+        // Crossed sides can't be glass. The corners stay, to be fixed.
+        for p in [on(60, 24), on(120, 60), on(120, 24), on(60, 60)] { click(p) }
+        press("\r", code: 36)
+        #expect(editor.polygon.count == 4 && editor.facing != nil)
+        press("\u{1b}", code: 53); press("v")
+
+        // The classic front: everything else off the wall, then one window filled out to the slopes.
+        editor.edit { d in d.delete(Set(d.shapes.filter { $0.host == south.id }.map(\.id))) }
+        press("n"); drag(on(peak - 24, 12), on(peak + 24, 60))
+        let front = try #require(editor.selected)
+        try shot("odd-3-before")
+        editor.fill(wide: false)
+        #expect(shape(front.id).count == 5 && abs(e.box(of: d[front.id]!)!.width - front.span) < 0.01, "\(shape(front.id))")
+        try shot("odd-4-to-roof")
+        editor.fill(wide: true)
+        #expect(shape(front.id).count == 3 && e.box(of: d[front.id]!)!.width > 200, "\(shape(front.id))")
+        try shot("odd-5-front")
+        editor.undo()
+        #expect(shape(front.id).count == 5)
+        editor.redo()
+        press("\u{1b}", code: 53); press("\u{1b}", code: 53)
+        #expect(editor.facing == nil)
+        try shot("odd-6-plan")
+        for (name, view) in [("on", RoofView.on), ("cutaway", .cutaway), ("sun", .off)] {
+            editor.peek = Editor.Peek(corner: 1, allFloors: true)
+            (editor.roofView, editor.sunTime, editor.sunSeason) = (view, name == "sun" ? .midday : nil, .winter)
+            try shot("odd-7-" + name)
+        }
+        editor.peek = nil
     }
 
     @Test func skylightsInTheRoof() throws {

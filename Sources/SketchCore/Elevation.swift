@@ -34,6 +34,9 @@ public struct Elevation {
     public var stairs: [[Point]] = []
     public var otherWalls: [Box] = []
     public var otherOpenings: [Box] = []
+    /// Their outlines, and corners to line up with of windows here that aren't rectangles.
+    public var otherPanes: [[Point]] = []
+    private var corners: [(id: UUID, at: [Point])] = []
     /// The underside of the roof resting on it.
     public var roof: [Point] = []
     /// The ground outside, at its two ends.
@@ -108,6 +111,7 @@ public struct Elevation {
         if let over, solid.contains(where: { over.end(of: $0) != nil }) { peak = x(over.center) }
 
         openings = house[i].shapes.filter { $0.isOpening && $0.host.map(ids.contains) ?? false }.map { o in (o.id, Box(x(o.a), o.lift, x(o.b), o.lift + o.height)) }
+        corners = openings.compactMap { o in house[i][o.id].flatMap { $0.isOdd ? (o.id, outline(of: $0, in: o.box)) : nil } }
 
         // What stands on either side.
         let inner = Solids.rooms(house, floor: i), deep = (solid.map(\.thickness).max() ?? 0) / 2, reach = deep + 6, steps = (0...48).map { width * (Double($0) + 0.01) / 48.02 }
@@ -140,7 +144,11 @@ public struct Elevation {
                 let e = met[j].outline(of: w).map(x)
                 guard e.max()! > 1, e.min()! < width - 1 else { continue }
                 if !frames(j).contains(where: { $0.covers(w.center) }) { otherWalls.append(Box(e.min()!, y, e.max()!, y + w.height)) }
-                otherOpenings += met[j].shapes.filter { $0.host == w.id }.map { Box(x($0.a), y + $0.lift, x($0.b), y + $0.lift + $0.height) }
+                for o in met[j].shapes where o.host == w.id {
+                    let b = Box(x(o.a), y + o.lift, x(o.b), y + o.lift + o.height)
+                    otherOpenings.append(b)
+                    otherPanes.append(outline(of: o, in: b))
+                }
             }
         }
         for j in house.indices where j >= i {
@@ -191,22 +199,26 @@ public struct Elevation {
         return top
     }
 
-    private func surrounds(_ b: Box) -> Bool {
-        b.y0 > -0.01 && b.width > 0 && b.height > 0 && outlines.contains { p in
+    private func surrounds(_ loop: [Point]) -> Bool {
+        let b = Box(around: loop)
+        return b.y0 > -0.01 && b.width > 0 && b.height > 0 && outlines.contains { p in
             // Outlines are convex, and run around from left to right along the bottom.
             let sides = zip(p, p.dropFirst() + p.prefix(1)).map { (from: $0, way: $1 - $0) }
-            return b.corners.allSatisfy { c in sides.allSatisfy { s in s.way.cross(c - s.from) > -0.02 * max(1, s.way.length) } }
+            return loop.allSatisfy { c in sides.allSatisfy { s in s.way.cross(c - s.from) > -0.02 * max(1, s.way.length) } }
         }
     }
-    /// The wall that could hold a box, if it lies inside the outline.
-    private func host(_ b: Box) -> (wall: Shape, lo: Double, hi: Double)? {
-        guard surrounds(b) else { return nil }
-        return runs.first { b.x0 > $0.lo - 0.01 && b.x1 < $0.hi + 0.01 }
+    /// The wall that could hold something with these corners, if they all lie inside the outline.
+    func host(_ loop: [Point]) -> Shape? {
+        let b = Box(around: loop)
+        return surrounds(loop) ? runs.first { b.x0 > $0.lo - 0.01 && b.x1 < $0.hi + 0.01 }?.wall : nil
     }
-    public func holds(_ b: Box) -> Bool { on != nil ? surrounds(b) : host(b) != nil }
+    /// How far a window can go along its own wall.
+    func reach(of s: Shape) -> (lo: Double, hi: Double)? { runs.first { $0.wall.id == s.host }.map { ($0.lo, $0.hi) } }
+    /// Whether there is room for a box, or for a window that isn't one with its box there.
+    public func holds(_ b: Box, _ s: Shape? = nil) -> Bool { on != nil ? surrounds(b.corners) : host(outline(of: s, in: b)) != nil }
 
     /// As close to `b` as fits, sliding along whatever is in the way. `from` is a place that is fine.
-    public func fit(_ b: Box, from: Box) -> Box {
+    public func fit(_ b: Box, from: Box, _ s: Shape? = nil) -> Box {
         func inside(_ b: Box) -> Box {
             func away(_ lo: Double, _ hi: Double) -> Double { max(0, lo - b.middle, b.middle - hi) }
             let runs: [(lo: Double, hi: Double)] = on != nil ? [(0, width)] : runs.map { ($0.lo, $0.hi) }
@@ -215,7 +227,7 @@ public struct Elevation {
             return b.moved(dx, max(0, -b.y0) + min(0, height - b.y1))
         }
         let near = inside(b)
-        return [near, inside(from.moved(near.x0 - from.x0, 0)), inside(from.moved(0, near.y0 - from.y0))].first(where: holds) ?? from
+        return [near, inside(from.moved(near.x0 - from.x0, 0)), inside(from.moved(0, near.y0 - from.y0))].first { holds($0, s) } ?? from
     }
 
     /// Puts a door or window where a box is. It may cross to another wall in line with its own.
@@ -224,8 +236,8 @@ public struct Elevation {
             if holds(b) { d.update([id]) { on.side.put(&$0, seen(b), on: on.frame.shape) } }
             return
         }
-        guard let r = host(b), d[id] != nil else { return }
-        d.place(id, on: r.wall, at: start + right * b.middle, box: b)
+        guard let s = d[id], let wall = host(outline(of: s, in: b)) else { return }
+        d.place(id, on: wall, at: start + right * b.middle, box: b)
     }
 
     /// A new door or window. A click makes one of the usual size.
@@ -237,8 +249,8 @@ public struct Elevation {
             on.side.put(&s, seen(b), on: on.frame.shape)
             return s
         }
-        guard let r = host(b) else { return nil }
-        var s = Shape(kind, on: r.wall, along: (start + right * b.middle - r.wall.a).length)
+        guard let wall = host(b.corners) else { return nil }
+        var s = Shape(kind, on: wall, along: (start + right * b.middle - wall.a).length)
         (s.span, s.height, s.lift, s.settled) = (b.width, b.height, b.y0, settled)
         return s
     }
@@ -246,8 +258,9 @@ public struct Elevation {
     /// Lines to catch on: sides, middles and heights of everything else here.
     public func guides(except id: UUID?) -> (sides: [Double], middles: [Double], heights: [Double]) {
         let near = openings.filter { $0.id != id }.map(\.box) + otherOpenings
-        return (near.flatMap { [$0.x0, $0.x1] } + crossings.flatMap { [$0.x0, $0.x1] }, near.map(\.middle) + [peak ?? width / 2],
-                near.flatMap { [$0.y0, $0.y1] } + levels.flatMap { [$0.low, $0.top] } + [0])
+        let odd = corners.filter { $0.id != id }.flatMap(\.at)
+        return (near.flatMap { [$0.x0, $0.x1] } + odd.map(\.x) + crossings.flatMap { [$0.x0, $0.x1] }, near.map(\.middle) + [peak ?? width / 2],
+                near.flatMap { [$0.y0, $0.y1] } + odd.map(\.y) + levels.flatMap { [$0.low, $0.top] } + [0])
     }
 
     /// Every wall face around the same outside, or in the same room, in the order they come when moving on to the next.

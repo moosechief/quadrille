@@ -67,6 +67,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     override func mouseMoved(with e: NSEvent) {
         guard !editor.polygon.isEmpty else { return }
+        if let wall = editor.elevation { return editor.pointer = nextWallCorner(location(e), wall, straight: e.modifierFlags.contains(.shift)) }
         editor.pointer = nextCorner(e)
     }
 
@@ -96,7 +97,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             NSCursor.closedHand.set()
             return
         }
-        if let wall = editor.elevation { return wallDown(screen, wall) }
+        if let wall = editor.elevation { return wallDown(screen, wall, clicks: e.clickCount, straight: e.modifierFlags.contains(.shift)) }
         switch editor.tool {
         case .select: press(screen, p, e)
         case .hand: break
@@ -522,7 +523,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if let t = editor.tape { r.drawTape(t.from, t.to) }
     }
 
-    private func drawPolygonInProgress() {
+    func drawPolygonInProgress() {
         guard !editor.polygon.isEmpty else { return }
         let p = (editor.polygon + [editor.pointer]).map(editor.toScreen)
         accent.setStroke()

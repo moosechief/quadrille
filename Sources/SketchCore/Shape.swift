@@ -39,6 +39,7 @@ public struct Shape: Identifiable, Equatable {
     public var height = 0.0
     /// Boxes only, in radians about the center.
     public var rotation = 0.0
+    /// Polygons: the corners. Windows: the outline, see OddWindow.swift.
     public var points: [Point] = []
     public var text = ""
     public var textSize = 0.0
@@ -183,7 +184,7 @@ public struct Shape: Identifiable, Equatable {
     mutating func scale(_ f: Double, around c: Point) {
         a = c + (a - c) * f
         b = c + (b - c) * f
-        points = points.map { c + ($0 - c) * f }
+        if !isOpening { points = points.map { c + ($0 - c) * f } }
         textSize *= f
         along *= f
     }
