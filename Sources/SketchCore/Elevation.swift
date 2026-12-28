@@ -4,7 +4,9 @@ import Foundation
 /// from 0 to 1, since a long wall can pass several rooms.
 public struct WallFace: Equatable {
     public var wall: UUID, side: Double, near: Double
-    public init(_ wall: UUID, side: Double, near: Double = 0.5) { (self.wall, self.side, self.near) = (wall, side, near) }
+    /// Set to look at a slope of a roof instead: the way it climbs. `wall` is then the roof, and `side` is 1 from outside.
+    public var slope: Side?
+    public init(_ wall: UUID, side: Double, near: Double = 0.5, slope: Side? = nil) { (self.wall, self.side, self.near, self.slope) = (wall, side, near, slope) }
 }
 
 /// An upright box on a wall: x to the viewer's right, y up from the floor.
@@ -45,15 +47,27 @@ public struct Elevation {
     public var width = 0.0
     public var height: Double { outlines.joined().map(\.y).max() ?? 0 }
     private var start = Point(0, 0), right = Point(1, 0)
+    /// The slope, if it isn't a wall.
+    private var on: (frame: RoofFrame, side: RoofFrame.Slope)?
+    public var isSlope: Bool { on != nil }
     /// The walls themselves, from center to center of their corners.
     private var runs: [(wall: Shape, lo: Double, hi: Double)] = []
 
     /// How far along the wall a spot on the plan is.
     public func x(_ p: Point) -> Double { (p - start).dot(right) }
 
+    init(face: WallFace) { self.face = face }
+    mutating func look(from start: Point, right: Point, on: (frame: RoofFrame, side: RoofFrame.Slope)) { (self.start, self.right, self.on) = (start, right, on) }
+
     public init?(_ house: [Drawing], main: Int, floor i: Int, face: WallFace) {
+        if face.slope != nil {
+            guard let e = Elevation(house, floor: i, slope: face) else { return nil }
+            self = e
+            return
+        }
         guard house.indices.contains(i), let first = house[i][face.wall], first.kind == .wall, first.length > 0 else { return nil }
-        (self.face, isSettled) = (face, first.settled)
+        self.init(face: face)
+        isSettled = first.settled
         let z = Solids.levels(house), level = z.levels[i]
         func frames(_ j: Int) -> [RoofFrame] {
             (0...j).flatMap { k in house[k].shapes.filter { $0.kind == .roof && $0.isDrawable && $0.roof == .aFrame }.map { RoofFrame($0, plate: z.levels[k]) } }
@@ -147,16 +161,23 @@ public struct Elevation {
         }
     }
 
-    private static func compass(_ d: Point) -> String {
+    static func compass(_ d: Point) -> String {
         ["east", "southeast", "south", "southwest", "west", "northwest", "north", "northeast"][(Int((atan2(d.y, d.x) / (.pi / 4)).rounded()) + 8) % 8]
     }
 
     /// Where an opening on one of these walls is, seen from the front.
     public func box(of s: Shape) -> Box? {
+        if let on {
+            guard s.kind == .skylight, s.host == face.wall, s.up == on.side.up else { return nil }
+            return seen(on.side.box(of: s))
+        }
         guard let r = runs.first(where: { $0.wall.id == s.host }) else { return nil }
         let c = x(r.wall.a + (r.wall.b - r.wall.a) * (s.along / r.wall.length))
         return Box(c - s.span / 2, s.lift, c + s.span / 2, s.lift + s.height)
     }
+
+    /// From the inside, left and right trade places.
+    private func seen(_ b: Box) -> Box { face.side > 0 ? b : Box(width - b.x1, b.y0, width - b.x0, b.y1) }
 
     /// How high the wall is at a spot along it.
     public func top(at x: Double) -> Double {
@@ -170,21 +191,25 @@ public struct Elevation {
         return top
     }
 
-    /// The wall that could hold a box, if it lies inside the outline.
-    private func host(_ b: Box) -> (wall: Shape, lo: Double, hi: Double)? {
-        guard b.y0 > -0.01, b.width > 0, b.height > 0, outlines.contains(where: { p in
+    private func surrounds(_ b: Box) -> Bool {
+        b.y0 > -0.01 && b.width > 0 && b.height > 0 && outlines.contains { p in
             // Outlines are convex, and run around from left to right along the bottom.
             let sides = zip(p, p.dropFirst() + p.prefix(1)).map { (from: $0, way: $1 - $0) }
             return b.corners.allSatisfy { c in sides.allSatisfy { s in s.way.cross(c - s.from) > -0.02 * max(1, s.way.length) } }
-        }) else { return nil }
+        }
+    }
+    /// The wall that could hold a box, if it lies inside the outline.
+    private func host(_ b: Box) -> (wall: Shape, lo: Double, hi: Double)? {
+        guard surrounds(b) else { return nil }
         return runs.first { b.x0 > $0.lo - 0.01 && b.x1 < $0.hi + 0.01 }
     }
-    public func holds(_ b: Box) -> Bool { host(b) != nil }
+    public func holds(_ b: Box) -> Bool { on != nil ? surrounds(b) : host(b) != nil }
 
     /// As close to `b` as fits, sliding along whatever is in the way. `from` is a place that is fine.
     public func fit(_ b: Box, from: Box) -> Box {
         func inside(_ b: Box) -> Box {
             func away(_ lo: Double, _ hi: Double) -> Double { max(0, lo - b.middle, b.middle - hi) }
+            let runs: [(lo: Double, hi: Double)] = on != nil ? [(0, width)] : runs.map { ($0.lo, $0.hi) }
             guard let r = runs.min(by: { away($0.lo, $0.hi) < away($1.lo, $1.hi) }), b.width <= r.hi - r.lo else { return b }
             let dx = max(0, r.lo - b.x0) + min(0, r.hi - b.x1)
             return b.moved(dx, max(0, -b.y0) + min(0, height - b.y1))
@@ -195,12 +220,23 @@ public struct Elevation {
 
     /// Puts a door or window where a box is. It may cross to another wall in line with its own.
     public func put(_ id: UUID, at b: Box, in d: inout Drawing) {
+        if let on {
+            if holds(b) { d.update([id]) { on.side.put(&$0, seen(b), on: on.frame.shape) } }
+            return
+        }
         guard let r = host(b), d[id] != nil else { return }
         d.place(id, on: r.wall, at: start + right * b.middle, box: b)
     }
 
     /// A new door or window. A click makes one of the usual size.
     public func opening(_ kind: Shape.Kind, _ b: Box, settled: Bool = false) -> Shape? {
+        if let on {
+            guard kind == .window, holds(b) else { return nil }
+            var s = Shape(.skylight, Point(0, 0), Point(1, 1))
+            s.settled = settled
+            on.side.put(&s, seen(b), on: on.frame.shape)
+            return s
+        }
         guard let r = host(b) else { return nil }
         var s = Shape(kind, on: r.wall, along: (start + right * b.middle - r.wall.a).length)
         (s.span, s.height, s.lift, s.settled) = (b.width, b.height, b.y0, settled)
@@ -217,7 +253,14 @@ public struct Elevation {
     /// Every wall face around the same outside, or in the same room, in the order they come when moving on to the next.
     public static func neighbors(_ house: [Drawing], main: Int, floor i: Int, of face: WallFace) -> [WallFace] {
         guard let now = Elevation(house, main: main, floor: i, face: face) else { return [] }
-        let rooms = Solids.rooms(house, floor: i), d = house[i]
+        let rooms = Solids.rooms(house, floor: i), d = house[i], slopes = Solids.roofs(house, over: i).map(\.frame)
+        // Around the slopes of one roof. An A-frame's are walls too, and come in turn with the rest.
+        if let on = now.on, !on.frame.isAFrame {
+            return order(on.frame.sides.map { s in
+                let c = s.outline.reduce(Point(0, 0), +) * (1 / Double(s.outline.count))
+                return (WallFace(face.wall, side: face.side, near: s.up == face.slope ? face.near : 0.5, slope: s.up), s.at(c))
+            }, from: face)
+        }
         func spot(_ w: Shape, _ side: Double, _ near: Double) -> Point {
             let u = (w.b - w.a) * (1 / w.length)
             return w.a + (w.b - w.a) * near + Point(-u.y, u.x) * (side * (w.thickness / 2 + 6))
@@ -228,12 +271,22 @@ public struct Elevation {
             return on.isEmpty ? nil : on[on.count / 2]
         }
         func place(_ p: Point) -> Int? { rooms.firstIndex { $0.contains(p) } }
-        guard let first = d[face.wall] else { return [] }
-        let mine = place(spot(first, face.side, face.near))
+        let first = face.slope == nil ? d[face.wall] : nil
+        let mine = first.map { place(spot($0, face.side, face.near)) }
+            ?? now.on.flatMap { on in now.isOutside ? nil : probe(on.frame, on.side, house, floor: i, near: face.near).flatMap(place) }
         var found: [(face: WallFace, at: Point)] = [], seen: [[UUID]] = []
-        for w in [first] + d.shapes.filter({ $0.kind == .wall && $0.length > 0 && $0.id != first.id }) {
-            for side in w.id == first.id ? [face.side] : [1.0, -1] {
-                guard let near = w.id == first.id ? face.near : stretch(w, side, mine) else { continue }
+        for f in slopes where f.isAFrame {
+            for s in f.sides {
+                if f.shape.id == face.wall, s.up == face.slope { found.append((face, s.at(Point(s.width * face.near, 0)))); continue }
+                let on = mine == nil ? [0.5] : (0..<40).map { (Double($0) + 0.5) / 40 }.filter { k in probe(f, s, house, floor: i, near: k).flatMap(place) == mine }
+                guard !on.isEmpty else { continue }
+                let near = on[on.count / 2]
+                found.append((WallFace(f.shape.id, side: mine == nil ? 1 : -1, near: near, slope: s.up), s.at(Point(s.width * near, 0))))
+            }
+        }
+        for w in [first].compactMap({ $0 }) + d.shapes.filter({ $0.kind == .wall && $0.length > 0 && $0.id != first?.id }) {
+            for side in w.id == first?.id ? [face.side] : [1.0, -1] {
+                guard let near = w.id == first?.id ? face.near : stretch(w, side, mine) else { continue }
                 let f = WallFace(w.id, side: side, near: near)
                 guard let e = f == face ? now : Elevation(house, main: main, floor: i, face: f) else { continue }
                 // Walls in line are one view.
@@ -243,6 +296,10 @@ public struct Elevation {
                 found.append((f, w.a + (w.b - w.a) * near))
             }
         }
+        return order(found, from: face)
+    }
+
+    private static func order(_ found: [(face: WallFace, at: Point)], from face: WallFace) -> [WallFace] {
         var c = Point(0, 0)
         for f in found { c = c + f.at * (1 / Double(found.count)) }
         // Walking around a house to the next corner, and turning to the right inside a room, both go clockwise on the page.

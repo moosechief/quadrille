@@ -20,8 +20,8 @@ public struct Floor: Codable, Equatable, Identifiable {
 
 /// What a .quadrille file holds: readable JSON, every length in inches.
 public struct SketchFile: Codable, Equatable {
-    /// Version 2 added stairs, version 3 roofs, and version 4 ground marks. A drawing without them is still written as version 1, so older copies can open it.
-    public static let currentVersion = 4
+    /// Version 2 added stairs, version 3 roofs, version 4 ground marks, and version 5 skylights. A drawing without them is still written as version 1, so older copies can open it.
+    public static let currentVersion = 5
     public var version = 1
     public var setup: Setup
     /// Lowest floor first.
@@ -32,6 +32,7 @@ public struct SketchFile: Codable, Equatable {
         if floors.contains(where: { $0.drawing.shapes.contains { $0.kind == .stairs } }) { version = 2 }
         if floors.contains(where: { $0.drawing.shapes.contains { $0.kind == .roof || $0.kind == .loft } }) { version = 3 }
         if floors.contains(where: { !$0.drawing.grades.isEmpty }) { version = 4 }
+        if floors.contains(where: { $0.drawing.shapes.contains { $0.kind == .skylight } }) { version = 5 }
     }
 
     public enum Problem: LocalizedError {

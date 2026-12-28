@@ -1079,12 +1079,16 @@ final class EditorTests {
         editor.deleteSelection()
         try shot("wall-4-drawn")
 
-        // Around the house: the slopes have no walls, so the other gable is next.
+        // Around the house: along the sides, the slopes are the walls.
         editor.selection = []
+        press("", code: 124)
+        #expect(e.title == "West slope" && e.isSlope && e.openings.isEmpty && editor.tools == [.select, .hand, .window], "\(e.title)")
         press("", code: 124)
         #expect(e.title == "North side" && !e.levels.isEmpty && e.stairs.isEmpty, "\(e.title)")
         try shot("wall-5-north")
-        press("", code: 123)
+        press("", code: 124)
+        #expect(e.title == "East slope")
+        press("", code: 124)
         #expect(e.title == "South side")
         editor.turnAround()
         #expect(e.title == "Room, south wall" && !e.isOutside)
@@ -1100,6 +1104,73 @@ final class EditorTests {
         try shot("wall-7-basement")
         editor.go(to: 1)
         #expect(editor.facing == nil)
+    }
+
+    @Test func skylightsInTheRoof() throws {
+        hillside()
+        var d: Drawing { editor.drawing }
+        var e: Elevation { editor.elevation! }
+        let roof = d.shapes.first { $0.kind == .roof }!, double = { [self] (p: Point) in
+            click(p)
+            let e = NSEvent.mouseEvent(with: .leftMouseDown, location: canvas.convert(editor.toScreen(p), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+            canvas.mouseDown(with: e); canvas.mouseUp(with: e)
+        }
+        // The Window tool still prefers a wall, and takes the roof where there is none.
+        press("n"); click(Point(60, 330))
+        let low = try #require(editor.selected)
+        #expect(low.kind == .skylight && low.host == roof.id && low.up == .east && editor.tool == .select)
+        try shot("sky-1-plan")
+        // Dragged past the ridge, it is in the other slope.
+        drag(Point(60, 330), Point(280, 330))
+        #expect(editor.selected?.up == .west && editor.selected!.center.x > 200 && editor.selected?.height == 48)
+        editor.undo()
+        #expect(editor.selected?.up == .east)
+        press("3'"); press("\t", code: 48); press("5'"); press("\r", code: 36)
+        #expect(d[low.id]!.span == 36 && d[low.id]!.height == 60)
+        let at = d[low.id]!.lift
+        press("", code: 124)
+        #expect(d[low.id]!.lift > at && d[low.id]!.lift < at + 12.01)
+
+        // From the loft, the A-frame around it counts, and that skylight belongs to the loft.
+        editor.go(to: 2)
+        press("n"); click(Point(130, 100))
+        let high = try #require(editor.selected)
+        #expect(high.kind == .skylight && high.host == roof.id && editor.floor == 2)
+        try shot("sky-2-loft")
+        let plan = (editor.origin, editor.zoom)
+        double(high.center)
+        #expect(e.title == "West slope" && e.openings.count == 2 && editor.selection == [high.id] && e.levels.count == 1)
+        try shot("sky-3-slope")
+        // Both can be moved from here, whichever floor they belong to, and Esc comes back to the loft.
+        let was = e.box(of: low.id == high.id ? high : editor.find(low.id)!)!
+        drag(on(was.middle, was.y0 + 10), on(was.middle + 30, was.y0 + 34))
+        let now = e.box(of: editor.find(low.id)!)!
+        #expect(editor.floor == 1 && now.x0 > was.x0 + 15 && now.y0 > was.y0 + 15 && now.width == 36 && now.height == 60)
+        press("n"); drag(on(20, 60), on(60, 130))
+        #expect(editor.selected?.kind == .skylight && abs(editor.selected!.span - 40) < 7 && abs(editor.selected!.height - 70) < 7)
+        try shot("sky-4-drawn")
+        editor.turnAround()
+        #expect(!e.isOutside && e.openings.count == 3)
+        press("\u{1b}", code: 53)
+        #expect(editor.facing == nil && editor.floor == 2 && editor.origin == plan.0 && editor.zoom == plan.1)
+        // Double-clicking the wall under the slope faces the slope.
+        editor.go(to: 1)
+        editor.face(d.shapes.first { $0.kind == .wall && max($0.a.x, $0.b.x) < 0 && $0.length > 200 }!)
+        #expect(editor.elevation?.title == "West slope")
+        press("\u{1b}", code: 53)
+
+        for (name, view, all) in [("on", RoofView.on, true), ("cutaway", .cutaway, true), ("sun", .off, true)] {
+            editor.peek = Editor.Peek(corner: 1, allFloors: all)
+            (editor.roofView, editor.sunTime, editor.sunSeason) = (view, name == "sun" ? .afternoon : nil, .summer)
+            try shot("sky-5-" + name)
+        }
+        editor.peek = nil
+        // Taking the roof away takes them too, on every floor, and Undo brings them back.
+        editor.selection = [roof.id]
+        editor.deleteSelection()
+        #expect(!editor.floors.contains { $0.drawing.shapes.contains { $0.kind == .skylight } })
+        editor.undo()
+        #expect(editor.floors.flatMap(\.drawing.shapes).filter { $0.kind == .skylight }.count == 3)
     }
 
     @Test func turningGoesAllTheWayAround() throws {

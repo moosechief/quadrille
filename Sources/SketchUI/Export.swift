@@ -41,13 +41,13 @@ enum Export {
     }
 
     /// PNG of one wall seen straight on, on graph paper.
-    static func wall(_ e: Elevation, of d: Drawing, setup: Setup) -> Data? {
+    static func wall(_ e: Elevation, of house: [Drawing], setup: Setup) -> Data? {
         let size = CGSize(width: 1400, height: 1000), ground = e.ground.map { min($0.0.y, $0.1.y) } ?? 0
         let low = max(min(0, ground), -e.height) - 12, top = e.height, zoom = min(1100 / max(e.width, 1), 840 / max(top - low, 1))
         let r = Renderer(zoom: zoom, origin: Point(e.width / 2 - 700 / zoom, -(top + low) / 2 - 500 / zoom), size: size, setup: setup)
         return png(size, 1) {
             r.drawPaper()
-            let all = e.openings.compactMap { o in d[o.id].map { ($0, o.box) } }
+            let all = e.openings.compactMap { o in house.lazy.compactMap { $0[o.id] }.first.map { ($0, o.box) } }
             r.drawElevation(e, openings: all, active: [])
             for (s, b) in all where !s.labeled && !setup.showSizes { r.drawElevationSizes(s, b, typing: nil, color: r.ink) }
         }

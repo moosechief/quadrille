@@ -123,7 +123,7 @@ public final class Editor: ObservableObject {
     @Published var peek: Peek?
     /// Set while one wall is seen straight on. The view of the plan waits here until then.
     @Published private(set) var facing: WallFace?
-    private var planView = (origin: Point(0, 0), zoom: 1.0)
+    private var planView = (origin: Point(0, 0), zoom: 1.0, floor: 0)
     /// Lines the pointer has caught on in the wall view.
     @Published var caught: [Caught] = []
     struct Caught: Equatable { var isUpright: Bool, at: Double }
@@ -172,7 +172,7 @@ public final class Editor: ObservableObject {
         set { floors[floor].drawing = newValue }
     }
     var units: UnitSystem { setup.units }
-    var tools: [Tool] { facing == nil ? Tool.all(for: setup.project) : [.select, .hand, .door, .window] }
+    var tools: [Tool] { facing == nil ? Tool.all(for: setup.project) : facing?.slope == nil ? [.select, .hand, .door, .window] : [.select, .hand, .window] }
     var grid: Grid { Grid(pointsPerInch: zoom, units: units) }
     var snapper: Snapper {
         plainSnapper.catching(floor > 0 && setup.hasWalls ? Solids.loftGuides(floors.map(\.drawing), floor: floor, thickness: setup.wallThickness) : ([], []))
@@ -217,6 +217,15 @@ public final class Editor: ObservableObject {
             if let newValue { go(to: newValue) }
             peek?.allFloors = newValue == nil
         }
+    }
+    /// A slope runs past every floor inside it, so its skylights can belong to any of them.
+    func find(_ id: UUID) -> Shape? { drawing[id] ?? floors.lazy.compactMap { $0.drawing[id] }.first }
+    /// Skylights over this floor that belong to a floor above.
+    var skylightsAbove: Drawing {
+        let roofs = Set(floors[...floor].flatMap(\.drawing.shapes).filter { $0.kind == .roof && $0.roof == .aFrame }.map(\.id))
+        var d = Drawing()
+        d.shapes = floors[(floor + 1)...].flatMap(\.drawing.shapes).filter { $0.kind == .skylight && $0.host.map(roofs.contains) ?? false }
+        return d
     }
     var floorBelow: Drawing? { floor > 0 ? floors[floor - 1].drawing : nil }
     var selected: Shape? { selection.count == 1 ? drawing[selection.first!] : nil }
@@ -301,21 +310,47 @@ public final class Editor: ObservableObject {
 
     /// Turns to face a wall, or the wall a door or window is in.
     func face(_ s: Shape, near p: Point? = nil) {
-        guard setup.hasWalls, let wall = s.kind == .wall ? s : s.host.flatMap({ drawing[$0] }), wall.length > 0 else { return }
-        let new = Elevation.face(wall, floors.map(\.drawing), floor: floor, near: p ?? s.center)
+        guard setup.hasWalls else { return }
+        let house = floors.map(\.drawing)
+        if s.kind == .roof || s.kind == .skylight {
+            let at = p.flatMap { Solids.slope(house, floor: floor, at: $0) }
+            let here = s.kind == .roof ? (at?.wall == s.id ? at! : WallFace(s.id, side: 1, slope: s.up)) : WallFace(s.host ?? s.id, side: 1, slope: s.up)
+            return look(at: here, selecting: s.kind == .skylight ? [s.id] : [])
+        }
+        guard let wall = s.kind == .wall ? s : s.host.flatMap({ drawing[$0] }), wall.length > 0 else { return }
+        let new = Elevation.face(wall, house, floor: floor, near: p ?? s.center)
+        if Elevation(house, main: floors.main, floor: floor, face: new) != nil { return look(at: new, selecting: s.isOpening ? [s.id] : []) }
         // Along an A-frame there is no wall, only the slope.
+        if !faceSlope(at: p ?? s.center), !faceSlope(at: wall.center) { NSSound.beep() }
+    }
+
+    /// Turns to face the slope over a spot on the plan, if there is one.
+    @discardableResult func faceSlope(at p: Point) -> Bool {
+        guard setup.hasWalls, let new = Solids.slope(floors.map(\.drawing), floor: floor, at: p) else { return false }
+        look(at: new, selecting: [])
+        return true
+    }
+
+    private func look(at new: WallFace, selecting ids: Set<UUID>) {
         guard Elevation(floors.map(\.drawing), main: floors.main, floor: floor, face: new) != nil else { return NSSound.beep() }
         finishText()
-        if facing == nil { planView = (origin, zoom) }
-        (facing, tool, typing) = (new, .select, nil)
-        selection = s.isOpening ? [s.id] : []
+        if facing == nil { planView = (origin, zoom, floor) }
+        (facing, tool, typing, selection) = (new, .select, nil, ids)
         zoomToFit()
+    }
+
+    /// Goes to the floor a skylight belongs to, without looking away from its slope.
+    func reach(for id: UUID) {
+        guard facing?.slope != nil, drawing[id] == nil, let i = floors.firstIndex(where: { $0.drawing[id] != nil }) else { return }
+        (floor, selection) = (i, [])
     }
 
     func stopFacing() {
         guard facing != nil else { return }
         (facing, draft, typing, caught, tool) = (nil, nil, nil, [], .select)
-        (origin, zoom) = planView
+        (origin, zoom) = (planView.origin, planView.zoom)
+        floor = min(planView.floor, floors.count - 1)
+        selection = selection.filter { drawing[$0] != nil }
     }
 
     /// Whether another wall or side takes the place of this one.
@@ -329,7 +364,7 @@ public final class Editor: ObservableObject {
         let all = Elevation.neighbors(floors.map(\.drawing), main: floors.main, floor: floor, of: facing)
         if all.count > 1 { turn(to: all[(way + all.count) % all.count]) }
     }
-    func turnAround() { turn(to: facing.map { WallFace($0.wall, side: -$0.side, near: $0.near) }) }
+    func turnAround() { turn(to: facing.map { WallFace($0.wall, side: -$0.side, near: $0.near, slope: $0.slope) }) }
 
     // MARK: Changes
 
@@ -351,16 +386,19 @@ public final class Editor: ObservableObject {
     }
 
     private func fitLofts(from old: [Floor], rescaled: Bool = false) {
-        let now = floors.map(\.drawing), new = Solids.fitLofts(now, from: old.map(\.drawing), rescaled: rescaled)
+        let now = floors.map(\.drawing), was = old.map(\.drawing), new = Solids.fitSkylights(Solids.fitLofts(now, from: was, rescaled: rescaled), from: was, rescaled: rescaled)
         for i in floors.indices where new[i] != now[i] { floors[i].drawing = new[i] }
     }
 
-    /// This floor as it would be with its lofts fitted, while one is being dragged.
-    func fitted(_ d: Drawing) -> Drawing {
-        var house = floors.map(\.drawing)
-        house[floor] = d
-        return Solids.fitLofts(house, from: house)[floor]
+    /// This floor as it would be with its lofts and skylights fitted, while something is being dragged.
+    func fitted(_ d: Drawing, from before: Drawing) -> Drawing {
+        var house = floors.map(\.drawing), was = house
+        (house[floor], was[floor]) = (d, before)
+        return Solids.fitSkylights(Solids.fitLofts(house, from: house), from: was, grid: grid.snap)[floor]
     }
+
+    /// A skylight carried to another spot on the plan, on any slope there.
+    func moved(_ s: Shape, by d: Point) -> Shape? { Solids.skylight(floors.map(\.drawing), floor: floor, at: s.center + d, like: s, grid: grid.snap) }
 
     /// Whether a wall lies along the open edge of a loft, where it would be a railing.
     func isRailing(_ w: Shape) -> Bool {
@@ -579,6 +617,11 @@ public final class Editor: ObservableObject {
                 for o in e.openings where movable.contains(o.id) { e.put(o.id, at: e.fit(o.box.moved(dx * g, d[o.id]?.kind == .door ? 0 : -dy * g), from: o.box), in: &d) }
             }
         }
+        if let s = selected, s.kind == .skylight, !s.locked {
+            // Steps along the slope, not along the plan.
+            let climb = s.up.out.rotated(by: s.rotation), d = Point(dx, dy) * g
+            return edit { $0.update([s.id]) { $0.along += d.dot(Point(-climb.y, climb.x)); $0.lift = max(0, $0.lift + d.dot(climb)) } }
+        }
         edit { $0.move(movable, by: Point(dx * g, dy * g)) }
     }
 
@@ -656,10 +699,10 @@ public final class Editor: ObservableObject {
         }
         set(t.dimension, to: value)
         if facing != nil {
-            typing = !moveToNext ? nil : t.dimension == .width ? Typing(dimension: .height, text: "") : t.dimension == .height && selected?.kind == .window ? Typing(dimension: .sill, text: "") : nil
+            typing = !moveToNext ? nil : t.dimension == .width ? Typing(dimension: .height, text: "") : t.dimension == .height && selected?.kind != .door ? Typing(dimension: .sill, text: "") : nil
             return
         }
-        typing = moveToNext && t.dimension == .width && selected?.isBox == true && selected?.kind != .loft ? Typing(dimension: .depth, text: "") : nil
+        typing = moveToNext && t.dimension == .width && selected?.isBox == true && selected?.kind != .loft ? Typing(dimension: selected?.kind == .skylight ? .height : .depth, text: "") : nil
     }
 
     // MARK: Polygons and text

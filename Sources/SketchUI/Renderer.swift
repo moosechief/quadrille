@@ -72,6 +72,11 @@ struct Renderer {
         }
         for (s, _) in walls where isRough(s) { sketch(s, in: d, color(s)) }
         for s in d.shapes where s.isOpening { drawOpening(s, color(s)) }
+        for s in d.shapes where s.kind == .skylight && s.isDrawable {
+            NSColor.systemTeal.withAlphaComponent(0.2).setFill()
+            polygon(s.corners.map(toScreen)).fill()
+            stroke(s, color(s), 1.5)
+        }
         for s in d.shapes where s.kind == .roof && s.isDrawable { drawRoof(s, in: d, whole: active.contains(s.id), color(s)) }
         for s in d.shapes where s.kind == .text { drawText(s, color(s)) }
         drawGrades(d, active)
@@ -113,7 +118,7 @@ struct Renderer {
         case .wall, .door, .window: s.thickness * zoom / 9
         case .line, .text: s.length * zoom / 40
         case .grade: 1.0
-        case .rectangle, .ellipse, .polygon, .stairs, .roof, .loft: min(abs(s.width), abs(s.depth)) * zoom / 25
+        case .rectangle, .ellipse, .polygon, .stairs, .roof, .loft, .skylight: min(abs(s.width), abs(s.depth)) * zoom / 25
         }
         return min(1.5, max(0.5, small))
     }
@@ -530,6 +535,11 @@ struct Renderer {
             let c = s.corners
             side(c[0], c[1], text(.width, s.width), gap: 18, inside: s.center)
             side(c[1], c[2], text(.depth, s.depth), gap: middle == nil ? 14 : 18, inside: s.center)
+        case .skylight:
+            // Its real size on the slope, which is longer than it looks from above.
+            let c = s.corners, k = s.up == .north || s.up == .south ? 0 : 1
+            side(c[k], c[k + 1], text(.width, s.span), gap: 18, inside: s.center)
+            side(c[1 - k], c[2 - k], text(.height, s.height), gap: middle == nil ? 14 : 18, inside: s.center)
         case .polygon:
             for (p, q) in s.edges where (q - p).length * zoom > 30 {
                 side(p, q, (units.format((q - p).length), false), gap: 18, inside: s.center)

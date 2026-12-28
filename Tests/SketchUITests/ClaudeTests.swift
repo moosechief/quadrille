@@ -219,6 +219,28 @@ struct ClaudeTests {
         if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try look.picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-wall.png")) }
     }
 
+    @Test func claudeCanAddSkylights() throws {
+        try plan()
+        #expect(refusal("add_skylight", ["room": "Kitchen"]).contains("no roof over Kitchen"))
+        try run("add_roof", ["shape": "gable"])
+        let said = try run("add_skylight", ["room": "Kitchen", "faces": "north", "up_slope": "2 ft"])
+        #expect(said.contains("2' wide and 4' long, in the north slope, 2' up from its foot") && said.contains("over Kitchen, pencil"), "\(said)")
+        let s = try #require(editor.drawing.shapes.first { $0.kind == .skylight }), id = ClaudeTools.short(s)
+        try run("change_opening", ["id": id, "shift": "2 ft", "sill": "1 ft", "width": "3 ft", "height": "5 ft"])
+        let now = try #require(editor.drawing[s.id])
+        #expect(abs(now.center.x - s.center.x - 24) < 0.01 && now.lift == 12 && now.span == 36 && now.height == 60)
+        #expect(refusal("add_skylight", ["room": "Kitchen", "faces": "north", "shift": "2 ft"]).contains("overlap"))
+        #expect(refusal("add_skylight", ["room": "Kitchen", "length": "40 ft"]).contains("bigger than the slope"))
+        #expect(refusal("add_skylight", ["room": "Dining", "faces": "east"]).contains("faces east"))
+        #expect(refusal("change_opening", ["id": id, "sill": "30 ft"]).contains("doesn't fit on the slope"))
+        let look = try ClaudeTools.run("get_picture", ["view": "slope", "room": "Kitchen", "faces": "north"], on: editor, called: "Test")
+        #expect(look.picture != nil && look.text.contains("North slope"))
+        #expect(try run("get_picture", ["view": "southeast", "time": "midday", "season": "summer"]).contains("under a skylight"))
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try look.picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-slope.png")) }
+        try run("remove", ["ids": [id]])
+        #expect(!editor.drawing.shapes.contains { $0.kind == .skylight })
+    }
+
     @Test func claudeCanSetTheGround() throws {
         try plan()
         let main = editor.floors[editor.floor].name
@@ -339,7 +361,7 @@ struct ClaudeTests {
         #expect(replies.compactMap { $0["id"] as? Int } == [1, 2, 3, 4, 5, 6])
         let results = replies.map { $0["result"] as? [String: Any] }
         #expect(results[0]?["protocolVersion"] as? String == "2025-06-18")
-        #expect((results[1]?["tools"] as? [Any])?.count == 14)
+        #expect((results[1]?["tools"] as? [Any])?.count == 15)
         #expect(results[2]?["isError"] as? Bool == false && editor.drawing.rooms.first?.name == "Den")
         #expect((results[3]?["content"] as? [[String: Any]])?.last?["mimeType"] as? String == "image/png")
         #expect(replies[4]["error"] != nil && replies[5]["error"] != nil)

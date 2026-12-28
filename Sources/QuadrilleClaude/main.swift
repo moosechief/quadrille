@@ -32,8 +32,8 @@ let tools: [[String: Any]] = [
      "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly; or, with view, of the house standing up in 3/4 view, with walls, floors, stairs, roofs, sunlight and shadows, or of one wall straight on. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
      "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."),
                             "floor": text("Name of the floor. If left out: from above, the one showing; standing up, the whole house, where upper floors hide the rooms below them."),
-                            "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. Unless time or season is given, the sun moves with the viewer, so shadows say nothing about real daylight. wall shows one wall straight on, to judge how its doors and windows line up; give room and side too.", ["above", "southeast", "southwest", "northwest", "northeast", "wall"]),
-                            "room": text("With the wall view: a room on that floor. A wall on the outside of the house is seen from outside."), "side": text("With the wall view: which wall of that room.", sides),
+                            "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. Unless time or season is given, the sun moves with the viewer, so shadows say nothing about real daylight. wall shows one wall straight on, to judge how its doors and windows line up; give room and side too. slope shows the roof slope over a room, to judge its skylights; give room too.", ["above", "southeast", "southwest", "northwest", "northeast", "wall", "slope"]),
+                            "faces": text("With the slope view: the way the slope faces. The one over most of the room if left out.", sides), "room": text("With the wall and slope views: a room on that floor. A wall on the outside of the house is seen from outside."), "side": text("With the wall view: which wall of that room.", sides),
                             "time": text("With a corner view: lights the house with the real sun, and tells how much of each room's floor it reaches. Morning and afternoon are halfway between noon and sunrise or sunset. Midday if only season is given.", ["morning", "midday", "afternoon"]),
                             "season": text("Goes with time. Spring or fall if left out.", ["summer", "spring or fall", "winter"]),
                             "roof": text("With a corner view: off hides the roof, and is the default; cutaway breaks the near part away along a ragged line, to show the rooms under it; on shows it whole.", ["off", "cutaway", "on"]),
@@ -82,8 +82,16 @@ let tools: [[String: Any]] = [
         "hinge": text("Doors: the hinge end; start is the west or north end. Start if left out.", ["start", "end"]),
      ], ["type", "room", "side"]))], ["drawing", "openings"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
-    ["name": "change_opening", "title": "Change a door or window",
-     "description": "Moves or resizes one door or window in its wall. Anything left out stays as it is. It has to fit on the wall, under the slope if there is one, and clear of the others.",
+    ["name": "add_skylight", "title": "Add a skylight",
+     "description": "Puts a window in the roof slope over a room. The roof comes first. It lets real sun in, and the room under it counts as open to the roof. On a floor inside an A-frame, that is the roof overhead. To move or resize one, use change_opening.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "room": text("Room it is over. It goes over the middle of the part of the room that is under the slope."),
+                            "faces": text("Which slope, by the way it faces. The one over most of the room if left out.", sides),
+                            "width": text("With its unit. 2 ft if left out."), "length": text("Along the slope, with its unit. 4 ft if left out."),
+                            "up_slope": text("How far its lower edge is from the foot of the slope, measured along the slope."),
+                            "shift": text("How far to slide it from the middle of the room, east or south, with its unit; negative for west or north.")], ["drawing", "room"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "change_opening", "title": "Change a door, window or skylight",
+     "description": "Moves or resizes one door or window in its wall, or one skylight in its slope. For a skylight, sill is how far its lower edge is up the slope and height is its length, both along the slope. Anything left out stays as it is. It has to fit on the wall, under the slope if there is one, and clear of the others.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "id": text("Its id from get_drawing."),
                             "shift": text("How far to slide it along the wall, east or south, with its unit; negative for west or north."),
                             "sill": text("Windows: height of the bottom above the floor, with its unit."), "width": text("With its unit. It stays centered."), "height": text("With its unit. The bottom stays put."),
@@ -204,7 +212,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.12.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.13.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

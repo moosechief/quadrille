@@ -51,7 +51,7 @@ struct RoofFrame {
     let plate: Double
     /// Straight up through the roof.
     let rise: Double
-    private let slopes: [(s: Double, t: Double, c: Double)]
+    let slopes: [(s: Double, t: Double, c: Double)]
     var isAFrame: Bool { shape.roof == .aFrame }
 
     init(_ r: Shape, plate: Double) {
@@ -94,16 +94,17 @@ struct RoofFrame {
     }
 
     /// The plan of each slope, out to the eaves.
-    var plans: [[Point]] {
-        slopes.indices.map { i in
-            var piece: Sheet? = Sheet(points: box(half.s + over.s, half.t + over.t).map { Point3($0, 0) }, edges: [true, true, true, true])
-            for j in slopes.indices where j != i {
-                let (a, b) = (below(i, 0), below(j, 0))
-                // Where slope i is the lower of the two.
-                piece = piece?.cut(Half(Point3(b.n.x - a.n.x, b.n.y - a.n.y, 0), b.c - a.c), edge: true).within
-            }
-            return piece?.points.map { Point($0.x, $0.y) } ?? []
+    var plans: [[Point]] { slopes.indices.map { plan($0, half.s + over.s, half.t + over.t) } }
+
+    /// The part of a box around the middle that slope `i` covers.
+    func plan(_ i: Int, _ s: Double, _ t: Double) -> [Point] {
+        var piece: Sheet? = Sheet(points: box(s, t).map { Point3($0, 0) }, edges: [true, true, true, true])
+        for j in slopes.indices where j != i {
+            let (a, b) = (below(i, 0), below(j, 0))
+            // Where slope i is the lower of the two.
+            piece = piece?.cut(Half(Point3(b.n.x - a.n.x, b.n.y - a.n.y, 0), b.c - a.c), edge: true).within
         }
+        return piece?.points.map { Point($0.x, $0.y) } ?? []
     }
 
     /// Height of slope `i` over a point, `lift` above its underside.

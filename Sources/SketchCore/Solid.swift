@@ -114,6 +114,7 @@ public struct Solids {
         func frames(_ i: Int) -> [RoofFrame] { roofs[...i].joined().filter(\.isAFrame) }
         let met = house.indices.map { house[$0].meeting(frames($0), level: levels[$0]) }
 
+        let skylights = Dictionary(grouping: house.flatMap(\.shapes).filter { $0.kind == .skylight && $0.host != nil }) { $0.host! }
         var landscape: [Shape] = [], floors: [Slab] = [], decks: [Slab] = []
         // By itself, a floor with others under it just stands on something flat.
         let real = shown.lowerBound == 0 && house.indices.contains(main) && (main > 0 || !house[main].grades.isEmpty)
@@ -157,8 +158,15 @@ public struct Solids {
             if light != nil {
                 // A ceiling nobody sees, too thin to shade the tops of the walls it rests on. An A-frame is its own ceiling.
                 let top = base + house[i].storey
+                let lit = roofs[i].filter { !$0.isAFrame }.flatMap { f in skylights[f.shape.id] ?? [] }
+                // A room under a skylight is open to the roof.
+                let open = lit.isEmpty ? [] : met[i].closed.rooms.filter { r in lit.contains { s in (s.corners + [s.center]).contains(where: r.contains) } }
+                    .map { Room.area($0.inside) > 0 ? $0.inside : $0.inside.reversed() }.flatMap { loop in Self.convexPieces(loop).map { $0.map { loop[$0] } } }
                 let rooms = outlines.filter { loop in !frames(i).contains { f in Shape(polygon: loop).contains(f.center, slop: 0) || f.covers(loop.reduce(Point(0, 0), +) * (1 / Double(loop.count))) } }
-                for loop in rooms { for p in convexPieces(loop) { s.block(p.map { loop[$0] }, top, top + 0.005) } }
+                for loop in rooms {
+                    let whole = convexPieces(loop).map { $0.map { loop[$0] } }
+                    for p in open.reduce(whole, { all, h in all.flatMap { Self.cut(h, from: $0) } }) { s.block(p, top, top + 0.005) }
+                }
                 if i == shown.upperBound {
                     ceiling = top
                     upper = Set(d.shapes.filter { t in t.kind == .stairs && rooms.contains { Shape(polygon: $0).contains(t.center, slop: 0) } }.map(\.id))
@@ -172,7 +180,7 @@ public struct Solids {
                 met[j].closed.footprints.flatMap { loop in convexPieces(loop).map { $0.map { loop[$0] } } }
             } }
         } + Array(repeating: [], count: above.count)
-        s.addRoofs(above, beside: upstairs, show: view)
+        s.addRoofs(above, beside: upstairs, skylights, show: view)
         s.addGround(landscape, around: Array(house[shown]), real ? (floors, decks) : nil, open: groundView == .cutaway, lit: light != nil)
         for a in landscape { s.mark(a, on: s.grade, inGround: true) }
         if names { for i in shown { s.addNames(house, floor: i, at: levels[i], ground: s.grade) } }
@@ -191,7 +199,7 @@ public struct Solids {
 
     // MARK: Roofs
 
-    private mutating func addRoofs(_ roofs: [RoofFrame], beside upstairs: [[[Point]]], show view: RoofView) {
+    private mutating func addRoofs(_ roofs: [RoofFrame], beside upstairs: [[[Point]]], _ skylights: [UUID: [Shape]], show view: RoofView) {
         guard let main = roofs.max(by: { $0.half.s * $0.half.t < $1.half.s * $1.half.t }) else { return }
         let toward = unspin(Self.viewer), reach = 2 * roofs.flatMap { $0.box($0.half.s, $0.half.t) }.map { ($0 - main.center).length }.max()!
         let torn = view == .cutaway ? main.broken(toward: Point(toward.x, toward.y), reach: reach) : []
@@ -201,22 +209,32 @@ public struct Solids {
             // An A-frame stands on its floor, or on the lowest floor shown.
             let foot = r.isAFrame ? [Half(Point3(0, 0, -1), -max(r.plate, 0))] : []
             let others = roofs.indices.filter { $0 != k && roofs[$0].plate < r.plate + 200 }.map { roofs[$0].inside } + upstairs[k].map(Self.upright)
-            func show(_ points: [Point3], _ edges: [Bool], toward n: Point3, bitten: Bool = true) -> [Sheet] {
+            func show(_ points: [Point3], _ edges: [Bool], toward n: Point3, bitten: Bool = true, less holes: [[Half]] = []) -> [Sheet] {
                 guard let whole = Sheet(points: points, edges: edges).within(foot) else { return [] }
                 var pieces = [whole]
-                for o in others + (bitten ? bite : []) { pieces = pieces.flatMap { $0.minus(o) } }
+                for o in others + (bitten ? bite : []) + holes { pieces = pieces.flatMap { $0.minus(o) } }
                 return pieces.map { Self.turned($0, toward: n) }
             }
-            var sheets: [Sheet] = []
+            var sheets: [Sheet] = [], panes: [(Sheet, UUID)] = []
             let edge = (s: r.half.s + r.over.s, t: r.half.t + r.over.t)
             for (i, plan) in r.plans.enumerated() where plan.count > 2 {
+                let up0 = r.sides[i].up, lights = (skylights[r.shape.id] ?? []).filter { $0.up == up0 }.compactMap { s in r.opening(s).map { (s.id, $0) } }, holes = lights.map(\.1.planes)
                 func up(_ p: Point, _ lift: Double) -> Point3 { Point3(p, r.height(i, p, lift)) }
                 let slope = r.top[i].n, all = plan.map { _ in true }
                 // Hidden or cut open, it takes up the same space, so the house holds still when that changes.
                 extend(plan.map { Point3($0, max(r.height(i, $0, r.rise), r.isAFrame ? max(r.plate, 0) : r.plate)) })
-                for p in upstairs[k].reduce([plan], { all, h in all.flatMap { Self.cut(h, from: $0) } }) { roofBlock(p, r, i, foot) }
+                for p in upstairs[k].reduce([plan], { all, h in all.flatMap { Self.cut(h, from: $0) } }) { roofBlock(p, r, i, foot, holes) }
                 guard view != .off else { continue }
-                sheets += show(plan.map { up($0, r.rise) }, all, toward: slope) + show(plan.map { up($0, 0) }, all, toward: slope * -1)
+                sheets += show(plan.map { up($0, r.rise) }, all, toward: slope, less: holes) + show(plan.map { up($0, 0) }, all, toward: slope * -1, less: holes)
+                for (id, o) in lights {
+                    // The sides of the opening, through the roof, and the glass near the outside.
+                    let deep = o.out * r.shape.thickness, middle = (o.corners[0] + o.corners[2]) * 0.5
+                    for k in 0..<4 {
+                        let (p, q) = (o.corners[k], o.corners[(k + 1) % 4])
+                        sheets += show([p, q, q + deep, p + deep], [true, true, true, true], toward: middle - (p + q) * 0.5)
+                    }
+                    panes += show(o.corners.map { $0 + deep * 0.8 }, [false, false, false, false], toward: o.out).map { ($0, id) }
+                }
                 for (p, q) in zip(plan, plan.dropFirst() + plan.prefix(1)) {
                     let (a, b) = (r.local(p), r.local(q)), mid = ((a.s + b.s) / 2, (a.t + b.t) / 2)
                     let side: Point? = abs(abs(mid.0) - edge.s) < 0.01 && abs(a.s - b.s) < 0.01 ? r.s * (mid.0 > 0 ? 1 : -1)
@@ -237,6 +255,7 @@ public struct Solids {
                 }
             }
             for s in sheets { place(s.points, s.edges, r.shape.id) }
+            for (s, id) in panes { place(s.points, s.points.map { _ in false }, id, glass: true, twoSided: true) }
             if !r.isAFrame { addGables(r, show: view != .off, others, bite) }
         }
     }
@@ -269,10 +288,12 @@ public struct Solids {
         }
     }
 
-    private mutating func roofBlock(_ plan: [Point], _ r: RoofFrame, _ i: Int, _ foot: [Half]) {
+    private mutating func roofBlock(_ plan: [Point], _ r: RoofFrame, _ i: Int, _ foot: [Half], _ holes: [[Half]]) {
         let z = plan.flatMap { [r.height(i, $0, 0), r.height(i, $0, r.rise)] }
-        let b = Block(loop: plan.map(flatSpin), from: z.min()!, to: z.max()!, cuts: ([r.top[i], -r.underside[i]] + foot).map(spin))
-        if !b.isEmpty { roofBlocks.append(b) }
+        func part(_ more: [Half]) -> Block { Block(loop: plan.map(flatSpin), from: z.min()!, to: z.max()!, cuts: ([r.top[i], -r.underside[i]] + foot + more).map(spin)) }
+        // Around each skylight, a piece on every side of it.
+        let around = holes.reduce([[]]) { all, h in all.flatMap { (cuts: [Half]) in part(cuts + h).isEmpty ? [cuts] : h.indices.map { k in cuts + h[..<k] + [-h[k]] } } }
+        roofBlocks += around.map(part).filter { !$0.isEmpty }
     }
 
     /// The planes around a convex outline.
@@ -549,7 +570,7 @@ public struct Solids {
                     let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (hair / s.length)
                     face([s.a - n, s.b - n, s.b + n, s.a + n].map { Point3($0, z) }, [true, false, true, false], s.id)
                 }
-            case .line, .text, .door, .window, .roof, .loft, .grade: break
+            case .line, .text, .door, .window, .roof, .loft, .grade, .skylight: break
             }
         }
     }

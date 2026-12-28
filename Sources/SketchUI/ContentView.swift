@@ -152,7 +152,7 @@ private struct WallBar: View {
             Text(editor.elevation?.title ?? "").lineLimit(1).frame(minWidth: 110)
             Button { editor.turn(1); editor.focusCanvas() } label: { Image(systemName: "chevron.right") }.help("Next wall (→)").accessibilityLabel("Next wall")
             Divider().frame(height: 16)
-            Button("Other Side") { editor.turnAround(); editor.focusCanvas() }.help("See this wall from its other side")
+            Button("Other Side") { editor.turnAround(); editor.focusCanvas() }.help("See this from its other side")
             Divider().frame(height: 16)
             Button("Done") { editor.stopFacing(); editor.focusCanvas() }.help("Back to the plan (Esc)")
         }
@@ -320,8 +320,10 @@ private struct SelectionPanel: View {
             if editor.selectedShapes.contains(where: \.hasStyle), !editor.movable.isEmpty {
                 LineOptions(editor: editor, heads: editor.selectedShapes.contains { $0.kind == .line })
             }
-            if editor.facing == nil, let s = editor.selected, s.kind == .wall || s.isOpening {
-                Button(s.kind == .wall ? "Face This Wall" : "Face Its Wall") { editor.face(s); editor.focusCanvas() }.controlSize(.small).help("See the wall straight on, to place doors and windows (or double-click it)")
+            if editor.facing == nil, let s = editor.selected, s.kind == .wall || s.isOpening || s.kind == .roof || s.kind == .skylight {
+                let isRoof = s.kind == .roof || s.kind == .skylight
+                Button(s.kind == .wall ? "Face This Wall" : s.isOpening ? "Face Its Wall" : s.kind == .roof ? "Face This Roof" : "Face Its Slope") { editor.face(s); editor.focusCanvas() }.controlSize(.small)
+                    .help(isRoof ? "See the slope straight on, to place skylights (or double-click it)" : "See the wall straight on, to place doors and windows (or double-click it)")
             }
             actions
         }
@@ -338,9 +340,14 @@ private struct SelectionPanel: View {
             length("Depth", s.loftLength, s.ridgeIsLevel ? .width : .depth)
             Text("Drag either end to pull this floor back into a loft. It is \(editor.units.format(s.ridgeIsLevel ? s.depth : s.width)) wide between the slopes.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if s.kind == .skylight {
+            length("Width", s.span, .width)
+            length("Length", s.height, .height)
+            EntryField("Up Slope", editor.units.format(s.lift), parse: heightOrZero, editor) { v in editor.edit { $0.update([s.id]) { $0.lift = v } } }
+            Text("Measured along the slope, from where it starts.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else if s.isBox || s.kind == .polygon || s.isOpening { length("Width", s.width, .width) }
-        if s.kind != .loft, s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
-        if s.kind != .text && s.kind != .roof && s.kind != .loft && s.kind != .grade && !editor.isArea(s) {
+        if s.kind != .loft && s.kind != .skylight, s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
+        if s.kind != .text && s.kind != .roof && s.kind != .loft && s.kind != .grade && s.kind != .skylight && !editor.isArea(s) {
             EntryField(s.kind == .stairs ? "Climb" : "Height", editor.units.format(s.height), parse: heightOrZero, editor) { v in
                 editor.edit { $0.update([s.id]) { $0.height = v } }
             }
@@ -362,7 +369,7 @@ private struct SelectionPanel: View {
                 editor.edit { $0.update([s.id]) { $0.lift = v } }
             }
         }
-        if s.isBox, s.kind != .loft {
+        if s.isBox, s.kind != .loft, s.kind != .skylight {
             EntryField("Angle", String(format: "%g°", (s.rotation * 1800 / .pi).rounded() / 10), prompt: "0°",
                        parse: { Double($0.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)) }, editor) { degrees in
                 editor.edit { $0.rotate([s.id], by: degrees * .pi / 180 - s.rotation, around: s.center) }

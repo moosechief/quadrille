@@ -143,6 +143,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let extending = e.modifierFlags.contains(.shift)
         guard let hit = editor.drawing.hit(p, slop: 4 / editor.zoom, areas: editor.setup.hasWalls) else {
             if !extending { editor.selection = [] }
+            if e.clickCount > 1, editor.faceSlope(at: p) { return }
             drag = .marquee(screen, editor.selection)
             return
         }
@@ -150,7 +151,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // Double-click: edit words, or reach one shape inside a group.
             editor.selection = [hit.id]
             if hit.kind == .text && !hit.locked { beginText(at: hit.a, size: hit.textSize, existing: hit) }
-            if hit.kind == .wall || hit.isOpening { editor.face(hit, near: p) }
+            if hit.kind == .wall || hit.isOpening || hit.kind == .roof || hit.kind == .skylight { editor.face(hit, near: p) }
+            if hit.kind == .loft { editor.faceSlope(at: p) }
             return
         }
         editor.pick(hit.id, extending: extending)
@@ -196,7 +198,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private func placeOpening(_ p: Point) {
         guard let kind = editor.tool.shape,
               let wall = editor.drawing.shapes.last(where: { $0.kind == .wall && $0.contains(p, slop: 12 / editor.zoom) }) else {
-            editor.draft = nil
+            // With no wall there, a window goes in the roof overhead.
+            var sky = editor.tool == .window && editor.setup.hasWalls ? Solids.skylight(editor.floors.map(\.drawing), floor: editor.floor, at: p, grid: editor.grid.snap) : nil
+            sky?.id = draftID
+            editor.draft = sky
             return
         }
         let g = editor.grid.snap, t = (p - wall.a).dot(wall.b - wall.a) / wall.length
@@ -248,17 +253,23 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case .move(let start, let before):
             let detached = e.modifierFlags.contains(.option)
             var next = before
+            if editor.movable.count == 1, let s = before[editor.movable.first!], s.kind == .skylight {
+                // It stays on the roof, whichever slope that takes it to.
+                if let there = editor.moved(s, by: p - start) { next.update([s.id]) { $0 = there } } else { next = editor.drawing }
+                editor.drawing = next
+                return
+            }
             // Roofs moved by themselves catch on wall faces.
             let roofs = before.shapes.filter { editor.movable.contains($0.id) }
             var alone = Drawing()
             alone.shapes = roofs
             let by = roofs.allSatisfy { $0.kind == .roof } ? editor.roofSnapper.move(editor.movable, by: p - start, in: alone, stays: true) : snapper.move(editor.movable, by: p - start, in: before)
             next.move(editor.movable, by: by, detached: detached)
-            editor.drawing = next
+            editor.drawing = editor.fitted(next, from: before)
         case .corner(let i, let id, let old, let before):
             var next = before
             next.moveCorner(i, of: id, to: before[id]?.kind == .roof ? editor.roofSnapper.snap(p, in: Drawing(), start: old) : (before[id]?.kind == .loft ? editor.plainSnapper : snapper).snap(p, in: loftless(before, id), start: old, ignoring: [old]))
-            if next[id]?.kind == .loft { next = editor.fitted(next) }
+            next = editor.fitted(next, from: before)
             if next[id]?.isDrawable == true { editor.drawing = next }
         case .rotate(let c, let from, let before):
             var turn = atan2(p.y - c.y, p.x - c.x) - from
@@ -267,7 +278,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             turn = ((turn + base) / step).rounded() * step - base
             var next = before
             next.rotate(editor.movable, by: turn, around: c)
-            editor.drawing = next
+            editor.drawing = editor.fitted(next, from: before)
         case .marquee(let start, let kept):
             let box = CGRect(x: min(start.x, screen.x), y: min(start.y, screen.y), width: abs(screen.x - start.x), height: abs(screen.y - start.y))
             guard editor.marquee != nil || max(box.width, box.height) > 3 else { return }
@@ -495,6 +506,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         active.formUnion(editor.placing.map(\.id))
         if let id = textSpot?.existing { shown.shapes.removeAll { $0.id == id } }
         r.draw(shown, active: active)
+        if !editor.skylightsAbove.shapes.isEmpty { r.drawFaint(editor.skylightsAbove) }
         r.drawHeadroom(editor.headroom)
         r.drawDimensions(shown, except: (editor.draft ?? editor.selected)?.id)
         drawPolygonInProgress()
@@ -531,7 +543,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func rotateHandle() -> (at: CGPoint, stem: CGPoint, center: Point)? {
         guard editor.tool == .select, !editor.movable.isEmpty, let (lo, hi) = editor.drawing.bounds(of: editor.movable) else { return nil }
         if let s = editor.selected {
-            if s.isLinear || s.isOpening || s.kind == .loft || s.kind == .grade { return nil }
+            if s.isLinear || s.isOpening || s.kind == .loft || s.kind == .grade || s.kind == .skylight { return nil }
             if s.isBox {
                 let top = editor.toScreen((s.corners[0] + s.corners[1]) * 0.5)
                 return (CGPoint(x: top.x + sin(s.rotation) * 42, y: top.y - cos(s.rotation) * 42), top, s.center)

@@ -31,6 +31,7 @@ extension CanvasView {
             editor.selection = []
             return
         }
+        editor.reach(for: hit.id)
         editor.selection = [hit.id]
         if editor.selected?.locked == false { wallDrag = .move(p, hit.id, hit.box, editor.drawing) }
     }
@@ -95,7 +96,7 @@ extension CanvasView {
     /// A drag draws a box; a click puts one of the usual size around the pointer.
     private func sketchOpening(from start: Point, to end: Point, _ e: Elevation) {
         guard let kind = editor.tool.shape, kind == .door || kind == .window else { return }
-        let isDoor = kind == .door, usual = isDoor ? Point(32, 80) : Point(36, 48), box: Box
+        let isDoor = kind == .door, usual = isDoor ? Point(32, 80) : e.isSlope ? Shape.usualSkylight : Point(36, 48), box: Box
         if abs(end.x - start.x) * editor.zoom < 8 {
             let g = editor.grid.snap, x = ((start.x - usual.x / 2) / g).rounded() * g, y = isDoor ? 0 : max(0, ((start.y - usual.y / 2) / g).rounded() * g)
             box = Box(x, y, x + usual.x, y + usual.y)
@@ -110,7 +111,7 @@ extension CanvasView {
         let fits = abs(end.x - start.x) * editor.zoom < 8 ? room.first(where: e.holds) : e.holds(box) && box.width >= 6 && box.height >= 6 ? box : nil
         // Where it doesn't fit, it stays as it was.
         guard let fits else { return }
-        var s = e.opening(kind, fits, settled: editor.drawing[e.face.wall]?.settled ?? false)
+        var s = e.opening(kind, fits, settled: e.isSettled)
         s?.id = draftID
         editor.draft = s
     }
@@ -120,9 +121,7 @@ extension CanvasView {
         r.drawPaper()
         var shown = e.openings
         if let s = editor.draft, let b = e.box(of: s) { shown.append((s.id, b)) }
-        var all = editor.drawing
-        if let s = editor.draft { all.add([s]) }
-        r.drawElevation(e, openings: shown.compactMap { o in all[o.id].map { ($0, o.box) } }, active: editor.selection.union([editor.draft?.id].compactMap { $0 }))
+        r.drawElevation(e, openings: shown.compactMap { o in (editor.draft?.id == o.id ? editor.draft : editor.find(o.id)).map { ($0, o.box) } }, active: editor.selection.union([editor.draft?.id].compactMap { $0 }))
         let accent = NSColor.controlAccentColor
         accent.withAlphaComponent(0.7).setStroke()
         for c in editor.caught {
@@ -183,7 +182,7 @@ extension Renderer {
             (frame.id, frame.settled) = (s.id, s.settled)
             paperColor.setFill()
             polygon(c.map(toScreen)).fill()
-            if s.kind == .window {
+            if s.kind != .door {
                 NSColor.systemTeal.withAlphaComponent(0.22).setFill()
                 polygon(c.map(toScreen)).fill()
             } else {
@@ -207,7 +206,7 @@ extension Renderer {
         let w = text(.width, b.width), h = text(.height, b.height), top = up(Point(b.middle, b.y1)), side = up(Point(b.x1, (b.y0 + b.y1) / 2))
         label(w.0, at: CGPoint(x: top.x, y: top.y - 20), beside: false, typing: w.1, color: color)
         label(h.0, at: CGPoint(x: side.x + 8, y: side.y), beside: true, typing: h.1, color: color)
-        guard s.kind == .window, b.y0 > 0.01 || typing?.dimension == .sill else { return }
+        guard s.kind != .door, b.y0 > 0.01 || typing?.dimension == .sill else { return }
         let (a, z) = (up(Point(b.middle, b.y0)), up(Point(b.middle, 0))), path = polygon([a, z], closed: false)
         for p in [a, z] { path.move(to: CGPoint(x: p.x - 4, y: p.y)); path.line(to: CGPoint(x: p.x + 4, y: p.y)) }
         path.lineWidth = 0.75

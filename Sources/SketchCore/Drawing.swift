@@ -11,22 +11,23 @@ public struct Drawing: Codable, Equatable {
 
     /// With `areas`, broken outlines are areas, which lie under everything else.
     public func hit(_ p: Point, slop: Double, areas: Bool = false) -> Shape? {
-        shapes.last { $0.kind == .grade && $0.contains(p, slop: slop) }
-            ?? shapes.last { $0.isOpening && $0.contains(p, slop: slop) }
-            ?? shapes.last { $0.isLinear && $0.contains(p, slop: slop) }
-            ?? shapes.last { $0.kind != .roof && $0.kind != .loft && !(areas && $0.isArea) && $0.contains(p, slop: slop) }
-            // Only the lines of a roof, or nothing under it could be reached.
-            ?? shapes.last { s in
-                guard s.kind == .roof, s.isDrawable else { return false }
-                let l = roofLines(s)
-                return (l.eaves + l.ridges).contains { p.distance(toSegment: $0.0, $0.1) <= 2 * slop }
-            }
-            ?? (!areas ? nil : shapes.last { s in
-                guard s.isArea else { return false }
+        func top(_ test: (Shape) -> Bool) -> Shape? { shapes.last { test($0) && $0.contains(p, slop: slop) } }
+        let large: Set<Shape.Kind> = [.roof, .loft, .skylight]
+        if let s = top({ $0.kind == .grade }) ?? top(\.isOpening) ?? top(\.isLinear) { return s }
+        if let s = top({ !large.contains($0.kind) && !(areas && $0.isArea) }) ?? top({ $0.kind == .skylight }) { return s }
+        // Only the lines of a roof, or nothing under it could be reached.
+        for s in shapes.reversed() where s.kind == .roof && s.isDrawable {
+            let l = roofLines(s)
+            if (l.eaves + l.ridges).contains(where: { p.distance(toSegment: $0.0, $0.1) <= 2 * slop }) { return s }
+        }
+        if areas {
+            for s in shapes.reversed() where s.isArea {
                 let l = s.loop
-                return zip(l, l.dropFirst() + l.prefix(1)).contains { p.distance(toSegment: $0, $1) <= slop }
-            } ?? area(at: p))
-            ?? shapes.last { $0.kind == .loft && $0.contains(p, slop: slop) }
+                if zip(l, l.dropFirst() + l.prefix(1)).contains(where: { p.distance(toSegment: $0, $1) <= slop }) { return s }
+            }
+            if let s = area(at: p) { return s }
+        }
+        return top { $0.kind == .loft }
     }
 
     /// Adds the rest of any group that is partly in `ids`.
@@ -39,7 +40,7 @@ public struct Drawing: Codable, Equatable {
     private mutating func tidy(from before: Drawing, keepLocked: Bool = true) {
         let old = Dictionary(before.shapes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if keepLocked {
-            for i in shapes.indices where shapes[i].locked && !shapes[i].isOpening {
+            for i in shapes.indices where shapes[i].locked && !shapes[i].isOpening && shapes[i].kind != .skylight {
                 if let was = old[shapes[i].id], was.locked { shapes[i] = was }
             }
         }
@@ -123,7 +124,7 @@ public struct Drawing: Codable, Equatable {
         case .thickness: shapes[i].thickness = value
         case .drop, .sill: shapes[i].lift = value
         case .height: shapes[i].height = value
-        case .width where shapes[i].isOpening: shapes[i].span = value
+        case .width where shapes[i].isOpening || shapes[i].kind == .skylight: shapes[i].span = value
         case .width: shapes[i].resize(width: value)
         case .depth: shapes[i].resize(depth: value)
         case .length:
@@ -255,7 +256,7 @@ public struct Drawing: Codable, Equatable {
 
     public mutating func rotate(_ ids: Set<UUID>, by angle: Double, around c: Point) {
         let before = self
-        for i in shapes.indices where ids.contains(shapes[i].id) && !shapes[i].isOpening && shapes[i].kind != .loft { shapes[i].rotate(by: angle, around: c) }
+        for i in shapes.indices where ids.contains(shapes[i].id) && !shapes[i].isOpening && shapes[i].kind != .loft && shapes[i].kind != .skylight { shapes[i].rotate(by: angle, around: c) }
         tidy(from: before)
     }
 

@@ -10,8 +10,8 @@ struct Block {
     init(loop: [Point], from: Double, to: Double, cuts: [Half] = []) {
         (self.loop, self.from, self.to, self.cuts) = (loop, from, to, cuts)
         var all = Sheet.solid(loop, from, to, cuts)
-        // The cut faces too: where two of them meet is a corner no other side has.
-        if !all.isEmpty, !cuts.isEmpty {
+        // The cut faces too: where two of them meet is a corner no other side has, and a piece from the middle has only those.
+        if !cuts.isEmpty {
             let (x, y) = (loop.map(\.x), loop.map(\.y)), sides = Solids.upright(loop) + [Half(Point3(0, 0, 1), to), Half(Point3(0, 0, -1), -from)]
             let box = [Point(x.min()!, y.min()!), Point(x.max()!, y.min()!), Point(x.max()!, y.max()!), Point(x.min()!, y.max()!)]
             for (i, h) in cuts.enumerated() where abs(h.n.z) > 1e-6 {

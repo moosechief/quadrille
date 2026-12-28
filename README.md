@@ -11,6 +11,7 @@ Graph paper for the Mac, where every line has a real size. Sketch first, then ty
 - **Square, dot and true isometric paper**, in feet and inches, metric or decimal inches.
 - **3/4 view.** See the plan standing up, from any of four corners, with floors and pencil shading. Light it with the real sun by time of day and season to see what reaches indoors.
 - **Wall view.** Double-click a wall to face it, then slide its doors and windows around, pull their corners or draw new ones. They line up with each other, the floors and the peak. Arrow keys go on to the next wall, and Esc goes back to the plan.
+- **Skylights.** Click a roof slope with the Window tool, or double-click the slope to face it and place one exactly. They let the real sun in.
 - **Areas.** Give a closed shape a dashed outline and it is a floor: a porch, or the dining corner of an open room. A dotted outline is landscape: a garden or driveway. Write inside to name it.
 - **Basements and slopes.** Add a floor below and it is underground. Mark how far the ground is below the main floor for a half-basement, or mark two spots to set the house on a hillside. The 3/4 view breaks the ground away to show what is in it.
 - **Roofs.** One click covers the house, wings and all. A-frame, gable, hip, shed or flat, with slopes typed like `6/12`. Lift part of it away in the 3/4 view to see the rooms and loft inside.
@@ -66,7 +67,7 @@ Claude's Mac app can read and draw house plans in Quadrille while you edit the s
 2. Open `build/Quadrille.mcpb` with the Claude app and choose Install.
 3. Ask for something: "Start a house drawing with a 12 by 14 kitchen and a dining room to the east."
 
-Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, areas, doors, windows, stairs, roofs and the lie of the land, and can look at the plan from above or in the 3/4 view, or at one wall straight on.
+Room sizes are clear inside sizes. Claude's additions arrive in pencil, and it checks with you before changing anything you have settled. Undo takes back one step of Claude's at a time. For now it works on floors, rooms, areas, doors, windows, skylights, stairs, roofs and the lie of the land, and can look at the plan from above or in the 3/4 view, or at one wall straight on.
 
 The connection stays on your Mac, but whatever Claude reads from a drawing becomes part of that chat.
 
