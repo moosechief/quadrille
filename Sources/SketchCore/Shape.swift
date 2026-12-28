@@ -28,7 +28,7 @@ public struct Point: Codable, Equatable {
 public enum LineStyle: String, Codable, CaseIterable { case solid, dashed, dotted }
 
 public struct Shape: Identifiable, Equatable {
-    public enum Kind: String, Codable { case wall, line, rectangle, ellipse, polygon, text, door, window, stairs }
+    public enum Kind: String, Codable { case wall, line, rectangle, ellipse, polygon, text, door, window, stairs, roof, loft }
     public var id = UUID()
     public var kind: Kind
     /// Wall, line, door, window: the two ends (of the center line). Boxes: opposite corners
@@ -42,11 +42,11 @@ public struct Shape: Identifiable, Equatable {
     public var points: [Point] = []
     public var text = ""
     public var textSize = 0.0
-    /// Doors and windows: the wall they sit in, their center's distance from its first end, and their width.
+    /// Lofts: the A-frame they are in. Doors and windows: the wall they sit in, their center's distance from its first end, and their width.
     public var host: UUID?
     public var along = 0.0
     public var span = 0.0
-    /// Doors: bit 0 swaps the hinge end, bit 1 the side it opens to. Stairs: which side is up.
+    /// Doors: bit 0 swaps the hinge end, bit 1 the side it opens to. Stairs and roofs: which side is up.
     public var swing = 0
     public var group: UUID?
     public var locked = false
@@ -60,6 +60,10 @@ public struct Shape: Identifiable, Equatable {
     public var style = LineStyle.solid
     /// Lines: bit 0 puts an arrowhead at the second end, bit 1 at the first.
     public var heads = 0
+    /// Roofs: the shape, how much it rises for each inch across, and how far it reaches past the walls.
+    public var roof = RoofStyle.gable
+    public var pitch = 0.0
+    public var overhang = 0.0
 
     public init(_ kind: Kind, _ a: Point, _ b: Point) {
         self.kind = kind
@@ -96,7 +100,7 @@ public struct Shape: Identifiable, Equatable {
     /// Walls and lines: anything with two ends that can join end to end.
     public var isLinear: Bool { kind == .wall || kind == .line }
     public var isOpening: Bool { kind == .door || kind == .window }
-    public var isBox: Bool { kind == .rectangle || kind == .ellipse || kind == .text || kind == .stairs }
+    public var isBox: Bool { kind == .rectangle || kind == .ellipse || kind == .text || kind == .stairs || kind == .roof || kind == .loft }
     public var hasStyle: Bool { kind == .line || kind == .rectangle || kind == .ellipse || kind == .polygon }
     public var length: Double { (b - a).length }
     public var width: Double { isOpening ? span : b.x - a.x }
@@ -107,7 +111,7 @@ public struct Shape: Identifiable, Equatable {
     public var isDrawable: Bool {
         switch kind {
         case .wall, .line, .door, .window: length > 0
-        case .rectangle, .ellipse, .text, .stairs: width > 0 && depth > 0
+        case .rectangle, .ellipse, .text, .stairs, .roof, .loft: width > 0 && depth > 0
         case .polygon: points.count > 2 && area > 1e-9
         }
     }
@@ -120,7 +124,7 @@ public struct Shape: Identifiable, Equatable {
         switch kind {
         case .wall, .line, .door, .window: [a, b]
         case .polygon: points
-        case .rectangle, .ellipse, .text, .stairs: [a, Point(b.x, a.y), b, Point(a.x, b.y)].map { $0.rotated(by: rotation, around: center) }
+        case .rectangle, .ellipse, .text, .stairs, .roof, .loft: [a, Point(b.x, a.y), b, Point(a.x, b.y)].map { $0.rotated(by: rotation, around: center) }
         }
     }
 
@@ -128,7 +132,7 @@ public struct Shape: Identifiable, Equatable {
     public var edges: [(Point, Point)] {
         switch kind {
         case .wall, .line: [(a, b)]
-        case .rectangle, .polygon, .stairs: Array(zip(corners, corners.dropFirst() + corners.prefix(1)))
+        case .rectangle, .polygon, .stairs, .roof, .loft: Array(zip(corners, corners.dropFirst() + corners.prefix(1)))
         case .ellipse, .text, .door, .window: []
         }
     }
@@ -137,7 +141,7 @@ public struct Shape: Identifiable, Equatable {
         switch kind {
         case .wall, .line, .door, .window:
             return p.distance(toSegment: a, b) <= thickness / 2 + slop
-        case .rectangle, .text, .ellipse, .stairs:
+        case .rectangle, .text, .ellipse, .stairs, .roof, .loft:
             let q = p.rotated(by: -rotation, around: center) - center
             let (w, h) = (width / 2 + slop, depth / 2 + slop)
             return kind == .ellipse ? pow(q.x / w, 2) + pow(q.y / h, 2) <= 1 : abs(q.x) <= w && abs(q.y) <= h
@@ -236,7 +240,7 @@ public struct Shape: Identifiable, Equatable {
 // Written by hand so that files saved before a field existed still open.
 extension Shape: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, kind, a, b, thickness, height, rotation, points, text, textSize, host, along, span, swing, group, locked, settled, labeled, lift, style, heads
+        case id, kind, a, b, thickness, height, rotation, points, text, textSize, host, along, span, swing, group, locked, settled, labeled, lift, style, heads, roof, pitch, overhang
     }
 
     public init(from decoder: Decoder) throws {
@@ -263,5 +267,8 @@ extension Shape: Codable {
         lift = try value(.lift, kind == .window ? 32 : 0)
         style = LineStyle(rawValue: try value(.style, "")) ?? .solid
         heads = try value(.heads, 0)
+        roof = RoofStyle(rawValue: try value(.roof, "")) ?? .gable
+        pitch = try value(.pitch, 0)
+        overhang = try value(.overhang, 0)
     }
 }

@@ -26,6 +26,13 @@ public struct Face {
     /// Lit by a real sun, which can leave both walls in view dark.
     public var isDaylit = false
     var normal = Point3(0, 0, 1)
+    /// Set for the broken outline of an area, which only draws its edges.
+    public var mark: Mark?
+    /// Set for words lying on a floor, which show as far as this piece reaches.
+    public var name: FlatName?
+    /// Drawn on a surface, not one itself.
+    public var isInk: Bool { mark != nil || name != nil }
+    public struct Mark { public var loop: [Point3]; public var style: LineStyle }
 
     /// Whether two faces lie in the same plane, like the tops of joined walls.
     public func isLevel(with o: Face) -> Bool {
@@ -43,80 +50,293 @@ public struct Solids {
     static let viewer = Point3(1, 1, 1)
     private(set) var faces: [Face] = []
     private(set) var blocks: [Block] = []
-    /// How high each floor is.
+    /// Roofs stand apart, because they can be hidden and still keep the sun out.
+    private(set) var roofBlocks: [Block] = []
+    /// How high each floor shown is, and its plan with any A-frame closing the sides.
     private(set) var bases: [Double] = []
+    private(set) var closed: [Drawing] = []
+    /// Planes that cut off whatever is being added, and the way the wall being cut runs.
+    private var trims: [Half] = [], trimAlong = Point(1, 0), trimmed = UUID()
     /// Toward the sun, turned the same way as the faces.
     private(set) var sun = Light.sun
     private let turn: Int
+    /// The box around everything that was added, seen or not, before turning.
+    private var built: (lo: Point3, hi: Point3)?
+    private(set) var frame = Frame()
+
+    /// The part of the projection a picture should show.
+    public struct Frame: Equatable {
+        public var center = Point(0, 0), half = Point(0, 0)
+    }
+    public struct Scene {
+        public var faces: [Face] = [], frame = Frame()
+        public init() {}
+    }
+
 
     /// `corner` 0...3 picks which corner of the drawing is nearest. Floors stack, lowest first.
-    /// `below` is the floor under the lowest one shown, for the opening its stairs come up through.
+    /// `only` shows a single floor of the house.
     /// Without `light`, the sun follows the viewer. With it, the sun is real, and gets indoors only through openings.
-    public static func picture(of floors: [Drawing], over below: Drawing? = nil, corner: Int, light: Daylight? = nil) -> [Face] {
-        sorted(standing(floors, over: below, corner: corner, light: light).faces)
+    public static func picture(of house: [Drawing], only: Int? = nil, corner: Int, light: Daylight? = nil, roof: RoofView = .off, areas: Bool = true) -> [Face] {
+        sorted(standing(house, only: only, corner: corner, light: light, roof: roof, areas: areas).faces)
+    }
+
+    /// The same with what goes around it: how to frame it, and the names of rooms and areas lying on their floors.
+    public static func scene(of house: [Drawing], only: Int? = nil, corner: Int, light: Daylight? = nil, roof: RoofView = .off, areas: Bool = true, names: Bool = true) -> Scene {
+        let s = standing(house, only: only, corner: corner, light: light, roof: roof, areas: areas, names: names)
+        var out = Scene()
+        (out.faces, out.frame) = (sorted(s.faces), s.frame)
+        return out
     }
 
     /// The way a direction on the page points in the 3/4 view from a corner.
     public static func onScreen(_ way: Point, corner: Int) -> Point { Face.project(Solids(turn: ((corner % 4) + 4) % 4).spin(Point3(way, 0))) }
 
-    static func standing(_ floors: [Drawing], over below: Drawing? = nil, corner: Int, light: Daylight? = nil) -> Solids {
-        var s = Solids(turn: ((corner % 4) + 4) % 4), base = 0.0, under = below
+    static func standing(_ house: [Drawing], only: Int? = nil, corner: Int, light: Daylight? = nil, roof view: RoofView = .off, areas: Bool = true, names: Bool = false) -> Solids {
+        var s = Solids(turn: ((corner % 4) + 4) % 4)
         if let light { s.sun = s.spin(light.sun) }
-        var upper: Set<UUID> = [], ceiling = 0.0
-        for (i, d) in floors.enumerated() {
-            let thickness = under.map(Self.thickness) ?? usualThickness
-            if i > 0 { base += thickness }
-            s.addFloor(of: d, thickness: thickness, openings: under?.shapes.filter { $0.kind == .stairs && $0.isDrawable } ?? [], at: base)
+        let shown = only.map { $0...$0 } ?? 0...max(0, house.count - 1)
+        guard house.indices.contains(shown.lowerBound) else { return s }
+
+        // How high each floor is, and the slab under it, from the lowest one shown.
+        var (levels, slabs) = Self.levels(house)
+        levels = levels.map { $0 - levels[shown.lowerBound] }
+
+        let roofs = house.indices.map { i in
+            house[i].shapes.filter { $0.kind == .roof && $0.isDrawable }.map { RoofFrame($0, plate: levels[i] + ($0.roof == .aFrame ? 0 : house[i].storey)) }
+        }
+        func frames(_ i: Int) -> [RoofFrame] { roofs[...i].joined().filter(\.isAFrame) }
+        let met = house.indices.map { house[$0].meeting(frames($0), level: levels[$0]) }
+
+        var landscape: [Shape] = []
+        var upper: Set<UUID> = [], ceiling = 0.0, wallIDs: Set<UUID> = []
+        for i in shown {
+            let d = met[i].filled.raised(to: frames(i), level: levels[i], under: met[(i + 1)...].map(\.filled)), base = levels[i]
+            wallIDs.formUnion(d.shapes.filter { $0.kind == .wall }.map(\.id))
+            var outlines: [[Point]] = []
+            for l in house[i].shapes where l.kind == .loft && l.isDrawable {
+                guard let f = frames(i).first(where: { $0.shape.id == l.host }) else { outlines.append(l.corners); continue }
+                let e = met[i].filled.reach(l, f).edge, t = (l.ridgeIsLevel ? l.depth : l.width) / 2 + f.over.t
+                outlines.append([f.at(e.0, -t), f.at(e.1, -t), f.at(e.1, t), f.at(e.0, t)])
+            }
+            outlines = outlines.map { Room.area($0) > 0 ? $0 : $0.reversed() }
+            outlines += met[i].closed.footprints.filter { loop in
+                let c = loop.reduce(Point(0, 0), +) * (1 / Double(loop.count))
+                return !outlines.contains { Shape(polygon: $0).contains(c, slop: 0) }
+            }
+            for f in roofs[i] where f.isAFrame && !outlines.contains(where: { Shape(polygon: $0).contains(f.center, slop: 0) }) {
+                outlines.append(f.box(f.half.s, f.half.t + f.over.t))
+            }
+            let stairs = i > 0 ? house[i - 1].shapes.filter { $0.kind == .stairs && $0.isDrawable } : []
+            s.addFloor(outlines, thickness: slabs[i], openings: stairs, at: base)
+            for a in areas ? house[i].areaShapes : [] {
+                if a.style == .dotted { landscape.append(a); continue }
+                let loop = a.loop, sides = loop + zip(loop, loop.dropFirst() + loop.prefix(1)).map { ($0 + $1) * 0.5 }
+                // Past the walls it brings its own floor.
+                if !outlines.contains(where: { o in sides.allSatisfy { Shape(polygon: o).contains($0, slop: 0.01) } }) {
+                    s.addFloor([loop], thickness: slabs[i], openings: stairs, at: base, round: a.kind == .ellipse)
+                }
+                s.mark(a, at: base)
+            }
             s.bases.append(base)
-            s.add(d, at: base)
-            base += d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
+            s.closed.append(met[i].closed)
+            s.add(d, at: base, under: frames(i), areas: areas)
             if light != nil {
-                // A ceiling nobody sees, too thin to shade the tops of the walls it rests on.
-                let rooms = d.footprints
-                for loop in rooms { for p in Self.convexPieces(loop) { s.block(p.map { loop[$0] }, base, base + 0.005) } }
-                if i == floors.count - 1 {
-                    ceiling = base
+                // A ceiling nobody sees, too thin to shade the tops of the walls it rests on. An A-frame is its own ceiling.
+                let top = base + house[i].storey
+                let rooms = outlines.filter { loop in !frames(i).contains { f in Shape(polygon: loop).contains(f.center, slop: 0) || f.covers(loop.reduce(Point(0, 0), +) * (1 / Double(loop.count))) } }
+                for loop in rooms { for p in convexPieces(loop) { s.block(p.map { loop[$0] }, top, top + 0.005) } }
+                if i == shown.upperBound {
+                    ceiling = top
                     upper = Set(d.shapes.filter { t in t.kind == .stairs && rooms.contains { Shape(polygon: $0).contains(t.center, slop: 0) } }.map(\.id))
                 }
             }
-            under = d
         }
-        s.addGround()
-        for i in s.faces.indices where !s.faces[i].isGlass {
+        let above = shown.flatMap { i in roofs[i] } + (shown.lowerBound > 0 ? frames(shown.lowerBound - 1) : [])
+        // The upper floors a lower wing's roof runs up against. An A-frame goes right over them.
+        let upstairs = shown.flatMap { i in
+            roofs[i].map { r in r.isAFrame ? [] : house.indices.filter { $0 > i && $0 <= shown.upperBound }.flatMap { j in
+                met[j].closed.footprints.flatMap { loop in convexPieces(loop).map { $0.map { loop[$0] } } }
+            } }
+        } + Array(repeating: [], count: above.count)
+        s.addRoofs(above, beside: upstairs, show: view)
+        let ground = s.addGround(landscape, around: Array(house[shown]))
+        for a in landscape { s.mark(a, at: ground) }
+        if names { for i in shown { s.addNames(house, floor: i, at: levels[i], ground: ground) } }
+        for i in s.faces.indices where !s.faces[i].isGlass && !s.faces[i].isInk {
             let f = s.faces[i]
             s.faces[i].sunlight = max(0, f.normal.dot(s.sun))
             s.faces[i].isDaylit = light != nil
-            s.faces[i].shadows = Light.shadows(on: f, from: s.blocks, sun: s.sun)
+            // A hidden roof keeps out real sun, but the walls it rests on stay light, to read well. A cut one lets the usual light in.
+            let roofed = light != nil ? !(view == .off && wallIDs.contains(f.shape) && f.normal.z > 0.1) : view == .on || (view == .cutaway && f.isGround)
+            s.faces[i].shadows = Light.shadows(on: f, from: roofed ? s.blocks + s.roofBlocks : s.blocks, sun: s.sun)
             // Stairs climb past the ceiling, into a floor that isn't shown. They are still indoors.
             if upper.contains(f.shape), f.points.contains(where: { $0.z > ceiling + 0.01 }) { s.faces[i].shadows.append(f.points) }
         }
         return s
     }
 
+    // MARK: Roofs
+
+    private mutating func addRoofs(_ roofs: [RoofFrame], beside upstairs: [[[Point]]], show view: RoofView) {
+        guard let main = roofs.max(by: { $0.half.s * $0.half.t < $1.half.s * $1.half.t }) else { return }
+        let toward = unspin(Self.viewer), reach = 2 * roofs.flatMap { $0.box($0.half.s, $0.half.t) }.map { ($0 - main.center).length }.max()!
+        let torn = view == .cutaway ? main.broken(toward: Point(toward.x, toward.y), reach: reach) : []
+        let bite = torn.isEmpty ? [] : Self.convexPieces(torn).map { piece in Self.upright(piece.map { torn[$0] }) }
+
+        for (k, r) in roofs.enumerated() {
+            // An A-frame stands on its floor, or on the lowest floor shown.
+            let foot = r.isAFrame ? [Half(Point3(0, 0, -1), -max(r.plate, 0))] : []
+            let others = roofs.indices.filter { $0 != k && roofs[$0].plate < r.plate + 200 }.map { roofs[$0].inside } + upstairs[k].map(Self.upright)
+            func show(_ points: [Point3], _ edges: [Bool], toward n: Point3, bitten: Bool = true) -> [Sheet] {
+                guard let whole = Sheet(points: points, edges: edges).within(foot) else { return [] }
+                var pieces = [whole]
+                for o in others + (bitten ? bite : []) { pieces = pieces.flatMap { $0.minus(o) } }
+                return pieces.map { Self.turned($0, toward: n) }
+            }
+            var sheets: [Sheet] = []
+            let edge = (s: r.half.s + r.over.s, t: r.half.t + r.over.t)
+            for (i, plan) in r.plans.enumerated() where plan.count > 2 {
+                func up(_ p: Point, _ lift: Double) -> Point3 { Point3(p, r.height(i, p, lift)) }
+                let slope = r.top[i].n, all = plan.map { _ in true }
+                // Hidden or cut open, it takes up the same space, so the house holds still when that changes.
+                extend(plan.map { Point3($0, max(r.height(i, $0, r.rise), r.isAFrame ? max(r.plate, 0) : r.plate)) })
+                for p in upstairs[k].reduce([plan], { all, h in all.flatMap { Self.cut(h, from: $0) } }) { roofBlock(p, r, i, foot) }
+                guard view != .off else { continue }
+                sheets += show(plan.map { up($0, r.rise) }, all, toward: slope) + show(plan.map { up($0, 0) }, all, toward: slope * -1)
+                for (p, q) in zip(plan, plan.dropFirst() + plan.prefix(1)) {
+                    let (a, b) = (r.local(p), r.local(q)), mid = ((a.s + b.s) / 2, (a.t + b.t) / 2)
+                    let side: Point? = abs(abs(mid.0) - edge.s) < 0.01 && abs(a.s - b.s) < 0.01 ? r.s * (mid.0 > 0 ? 1 : -1)
+                        : abs(abs(mid.1) - edge.t) < 0.01 && abs(a.t - b.t) < 0.01 ? r.t * (mid.1 > 0 ? 1 : -1) : nil
+                    guard let side else { continue }
+                    // The side of the roof, open only at a ridge.
+                    func isRim(_ p: Point) -> Bool { let l = r.local(p); return abs(abs(l.s) - edge.s) < 0.01 && abs(abs(l.t) - edge.t) < 0.01 }
+                    sheets += show([up(p, 0), up(q, 0), up(q, r.rise), up(p, r.rise)], [true, isRim(q), true, isRim(p)], toward: Point3(side, 0))
+                }
+                // The torn edge, as thick as the roof.
+                let area = Self.upright(plan)
+                for (p, q) in zip(torn, torn.dropFirst() + torn.prefix(1)) {
+                    guard let bit = Sheet(points: [Point3(p, 0), Point3(q, 0), Point3(q, 1), Point3(p, 1)], edges: [true, true, true, true]).within(area, edge: false) else { continue }
+                    let low = bit.points.filter { $0.z < 0.5 }.map { Point($0.x, $0.y) }
+                    guard low.count == 2, (low[1] - low[0]).length > 1e-3 else { continue }
+                    let d = q - p, inward = Point(-d.y, d.x)
+                    sheets += show([up(low[0], 0), up(low[1], 0), up(low[1], r.rise), up(low[0], r.rise)], [true, false, true, false], toward: Point3(inward, 0), bitten: false)
+                }
+            }
+            for s in sheets { place(s.points, s.edges, r.shape.id) }
+            if !r.isAFrame { addGables(r, show: view != .off, others, bite) }
+        }
+    }
+
+    /// Walls between the top of the ordinary walls and the slope.
+    private mutating func addGables(_ r: RoofFrame, show: Bool, _ others: [[Half]], _ bite: [[Half]]) {
+        let (a, b, t) = (r.half.s, r.half.t, 4.5)
+        let sides = [(r.at(-a, -b), r.at(-a, b), r.s), (r.at(a, -b), r.at(a, b), r.s * -1), (r.at(-a, -b), r.at(a, -b), r.t), (r.at(-a, b), r.at(a, b), r.t * -1)]
+        for (p, q, inward) in sides {
+            let peak = [p, q, (p + q) * 0.5].map { m in r.underside.map { $0.c - $0.n.x * m.x - $0.n.y * m.y }.min()! }.max()!
+            guard peak > r.plate + 0.1 else { continue }
+            let loop = [p, q, q + inward * t, p + inward * t]
+            roofBlocks.append(Block(loop: loop.map(flatSpin), from: r.plate, to: peak, cuts: r.underside.map(spin)))
+            guard show else { continue }
+            for (i, side) in [inward * -1, inward].enumerated() {
+                let (m, n) = i == 0 ? (p, q) : (loop[3], loop[2])
+                guard let s = Sheet(points: [Point3(m, r.plate), Point3(n, r.plate), Point3(n, peak), Point3(m, peak)], edges: [false, true, true, true]).within(r.underside) else { continue }
+                var pieces = [s]
+                for o in others { pieces = pieces.flatMap { $0.minus(o) } }
+                for s in pieces.map({ Self.turned($0, toward: Point3(side, 0)) }) { place(s.points, s.edges, r.shape.id) }
+            }
+            // The top of the wall, where the roof is lifted off it.
+            for i in r.underside.indices where !bite.isEmpty {
+                let rest = r.underside.indices.filter { $0 != i }.map { r.underside[$0] } + [Half(Point3(0, 0, -1), -r.plate)]
+                guard let top = Sheet(points: loop.map { Point3($0, r.height(i, $0, 0)) }, edges: loop.map { _ in true }).within(rest) else { continue }
+                var pieces = bite.compactMap { top.within($0, edge: false) }
+                for o in others { pieces = pieces.flatMap { $0.minus(o) } }
+                for s in pieces { let s = Self.turned(s, toward: r.underside[i].n); place(s.points, s.edges, r.shape.id) }
+            }
+        }
+    }
+
+    private mutating func roofBlock(_ plan: [Point], _ r: RoofFrame, _ i: Int, _ foot: [Half]) {
+        let z = plan.flatMap { [r.height(i, $0, 0), r.height(i, $0, r.rise)] }
+        let b = Block(loop: plan.map(flatSpin), from: z.min()!, to: z.max()!, cuts: ([r.top[i], -r.underside[i]] + foot).map(spin))
+        if !b.isEmpty { roofBlocks.append(b) }
+    }
+
+    /// The planes around a convex outline.
+    static func upright(_ loop: [Point]) -> [Half] {
+        let way = Room.area(loop) > 0 ? 1.0 : -1
+        return zip(loop, loop.dropFirst() + loop.prefix(1)).compactMap { p, q in
+            let d = q - p
+            return d.length > 1e-9 ? Half(Point3(Point(d.y, -d.x) * (way / d.length), 0), through: Point3(p, 0)) : nil
+        }
+    }
+
+    /// Winds a sheet so that it faces `n`.
+    private static func turned(_ s: Sheet, toward n: Point3) -> Sheet {
+        var m = Point3(0, 0, 0)
+        for i in s.points.indices { m = m + (s.points[i] - s.points[0]).cross(s.points[(i + 1) % s.points.count] - s.points[0]) }
+        return m.dot(n) >= 0 ? s : Sheet(points: s.points.reversed(), edges: reversed(s.edges))
+    }
+
     static let usualThickness = 12.0
     /// Between a floor's walls and the floor above. Stairs say how thick that is: they climb right through it.
-    private static func thickness(above d: Drawing) -> Double {
-        let walls = d.shapes.filter { $0.kind == .wall }.map(\.height).max() ?? 0
+    static func thickness(above d: Drawing) -> Double {
+        let walls = d.storey
         let climb = d.shapes.filter { $0.kind == .stairs }.map(\.height).max()
         return climb.map { max(4, $0 - walls) } ?? usualThickness
     }
 
     /// What everything stands on, wide enough to catch the shadows.
-    private mutating func addGround() {
-        let p = faces.flatMap(\.points)
-        guard let x0 = p.map(\.x).min(), let x1 = p.map(\.x).max(), let y0 = p.map(\.y).min(), let y1 = p.map(\.y).max(),
-              let z0 = p.map(\.z).min(), let z1 = p.map(\.z).max() else { return }
-        let span = max(x1 - x0, y1 - y0), m = span * 0.06, long = (z1 - z0) / sun.z
-        // Low winter sun casts shadows far longer than the house. Let those run off the edge.
-        let reach = sun == Light.sun ? long : min(long, span * 0.45 / max(hypot(sun.x, sun.y), 1e-9))
-        let loop = [Point(x0 - m - max(0, sun.x * reach), y0 - m - max(0, sun.y * reach)), Point(x1 + m - min(0, sun.x * reach), y0 - m - max(0, sun.y * reach)),
-                    Point(x1 + m - min(0, sun.x * reach), y1 + m - min(0, sun.y * reach)), Point(x0 - m - max(0, sun.x * reach), y1 + m - min(0, sun.y * reach))]
+    /// It lies the same way whichever corner is nearest, so it turns with the house.
+    private mutating func addGround(_ landscape: [Shape], around house: [Drawing]) -> Double {
+        let flat = landscape.flatMap(\.loop), z0 = built?.lo.z ?? 0, z1 = built?.hi.z ?? 0
+        let x = flat.map(\.x) + (built.map { [$0.lo.x, $0.hi.x] } ?? []), y = flat.map(\.y) + (built.map { [$0.lo.y, $0.hi.y] } ?? [])
+        guard let x0 = x.min(), let x1 = x.max(), let y0 = y.min(), let y1 = y.max() else { return 0 }
+        let span = max(x1 - x0, y1 - y0), high = z1 - z0
+        // The light that follows the viewer throws shadows every way in turn.
+        let m = span * 0.06 + high * max(abs(Light.sun.x), abs(Light.sun.y)) / Light.sun.z
         // A hair lower than the lowest things, which may be flat themselves.
-        let z = z0 - max(x1 - x0, y1 - y0) * 1e-4
-        faces.insert(Face(points: loop.map { Point3($0, z) }, edges: [false, false, false, false], shape: UUID(), isGround: true), at: 0)
+        let z = z0 - span * 1e-4
+        func box(_ w: Double, _ n: Double, _ e: Double, _ s: Double) -> [Point3] {
+            [Point(x0 - w, y0 - n), Point(x1 + e, y0 - n), Point(x1 + e, y1 + s), Point(x0 - w, y1 + s)].map { Point3($0, z) }
+        }
+        let usual = box(m, m, m, m)
+        var loop = usual
+        if sun != Light.sun {
+            // Low winter sun casts shadows far longer than the house. Let those run off the edge.
+            let s = unspin(sun), reach = min(high / s.z, span * 0.45 / max(hypot(s.x, s.y), 1e-9)), edge = span * 0.06
+            loop = box(max(m, edge + s.x * reach), max(m, edge + s.y * reach), max(m, edge - s.x * reach), max(m, edge - s.y * reach))
+        }
+        faces.insert(Face(points: loop.map(spin), edges: [false, false, false, false], shape: UUID(), isGround: true), at: 0)
+
+        // The middle of the house stays put, and one scale fits every corner. Neither depends on where the shadows fall.
+        let walls = house.flatMap(\.shapes).filter { $0.kind == .wall }.flatMap(\.corners)
+        let px = walls.isEmpty ? [x0, x1] : walls.map(\.x), py = walls.isEmpty ? [y0, y1] : walls.map(\.y)
+        let pivot = Point3((px.min()! + px.max()!) / 2, (py.min()! + py.max()!) / 2, 0)
+        var all = usual
+        if let b = built { for x in [b.lo.x, b.hi.x] { for y in [b.lo.y, b.hi.y] { for z in [b.lo.z, b.hi.z] { all.append(Point3(x, y, z)) } } } }
+        let seen = (0..<4).flatMap { t in let s = Solids(turn: t); return all.map { Face.project(s.spin($0 - pivot)) } }
+        let top = seen.map(\.y).min()!, bottom = seen.map(\.y).max()!
+        frame = Frame(center: Face.project(spin(pivot)) + Point(0, (top + bottom) / 2), half: Point(seen.map { abs($0.x) }.max()!, (bottom - top) / 2))
+        return z
     }
 
-    private func spin(_ p: Point3) -> Point3 {
+    mutating func addName(_ name: FlatName, _ box: [Point3], _ id: UUID) {
+        let from = faces.count
+        place(box, [false, false, false, false], id)
+        for i in from..<faces.count { faces[i].name = name }
+    }
+
+    /// The outline of an area, flat on what it lies on.
+    private mutating func mark(_ s: Shape, at z: Double) {
+        let loop = s.loop, n = loop.count, from = faces.count
+        for t in Self.convexPieces(loop) {
+            place(t.map { Point3(loop[$0], z) }, t.indices.map { (t[($0 + 1) % t.count] - t[$0] + n) % n == 1 }, s.id)
+        }
+        for i in from..<faces.count { faces[i].mark = Face.Mark(loop: loop.map { spin(Point3($0, z)) }, style: s.style) }
+    }
+
+    func spin(_ p: Point3) -> Point3 {
         switch turn {
         case 1: Point3(p.y, -p.x, p.z)
         case 2: Point3(-p.x, -p.y, p.z)
@@ -125,15 +345,34 @@ public struct Solids {
         }
     }
 
+    private func unspin(_ p: Point3) -> Point3 { (0..<(4 - turn) % 4).reduce(p) { p, _ in Point3(p.y, -p.x, p.z) } }
+    private func spin(_ h: Half) -> Half { Half(spin(h.n), h.c) }
+    private func flatSpin(_ p: Point) -> Point { let q = spin(Point3(p, 0)); return Point(q.x, q.y) }
+
     private mutating func block(_ loop: [Point], _ from: Double, _ to: Double) {
         guard to - from > 1e-6 else { return }
-        blocks.append(Block(loop: loop.map { let p = spin(Point3($0, 0)); return Point(p.x, p.y) }, from: from, to: to))
+        let b = Block(loop: loop.map(flatSpin), from: from, to: to, cuts: trims.map(spin))
+        guard !b.isEmpty else { return }
+        blocks.append(b)
+        // Where a slope cuts it, close it with a sloping top.
+        guard !trims.isEmpty else { return }
+        let solid = Sheet.solid(loop, from, to, trims)
+        for h in trims {
+            let on = solid.flatMap(\.points).filter { abs(h($0)) < 1e-4 }
+            guard on.count > 2, abs(h.n.z) > 1e-6 else { continue }
+            let flat = Light.hull(on.map { Point($0.x, $0.y) })
+            guard flat.count > 2, abs(Room.area(flat)) > 0.01 else { continue }
+            let top = flat.map { Point3($0, (h.c - h.n.x * $0.x - h.n.y * $0.y) / h.n.z) }
+            let sides = flat.indices.map { i in let d = flat[(i + 1) % flat.count] - flat[i]; return abs(d.cross(trimAlong)) < 1e-3 * d.length }
+            let s = Self.turned(Sheet(points: top, edges: sides), toward: h.n)
+            place(s.points, s.edges, trimmed)
+        }
     }
 
     /// A slab under everything the walls close in, with openings where stairs come up from below.
-    private mutating func addFloor(of d: Drawing, thickness: Double, openings: [Shape], at z: Double) {
+    private mutating func addFloor(_ outlines: [[Point]], thickness: Double, openings: [Shape], at z: Double, round: Bool = false) {
         let id = UUID(), low = z - thickness
-        for loop in d.footprints {
+        for loop in outlines {
             var pieces = Self.convexPieces(loop).map { $0.map { loop[$0] } }
             let holes = openings.map { Light.hull($0.corners) }.filter { h in
                 let c = h.reduce(Point(0, 0), +) * (1 / Double(h.count))
@@ -148,7 +387,7 @@ public struct Solids {
                 face(p.map { Point3($0, z) }, rim, id)
                 block(p, low, z)
             }
-            for (a, b) in zip(loop, loop.dropFirst() + loop.prefix(1)) { face([Point3(a, low), Point3(b, low), Point3(b, z), Point3(a, z)], [true, true, true, true], id) }
+            for (a, b) in zip(loop, loop.dropFirst() + loop.prefix(1)) { face([Point3(a, low), Point3(b, low), Point3(b, z), Point3(a, z)], [true, !round, true, !round], id) }
             for h in holes { for (a, b) in zip(h, h.dropFirst() + h.prefix(1)) { face([Point3(b, low), Point3(a, low), Point3(a, z), Point3(b, z)], [true, true, true, true], id) } }
         }
     }
@@ -178,6 +417,19 @@ public struct Solids {
     private init(turn: Int) { self.turn = turn }
 
     private mutating func face(_ points: [Point3], _ edges: [Bool], _ id: UUID, glass: Bool = false, twoSided: Bool = false) {
+        guard !trims.isEmpty else { return place(points, edges, id, glass: glass, twoSided: twoSided) }
+        if let s = Sheet(points: points, edges: edges).within(trims, edge: !glass) { place(s.points, s.edges, id, glass: glass, twoSided: twoSided) }
+    }
+
+    private mutating func extend(_ points: [Point3]) {
+        for p in points {
+            guard let b = built else { built = (p, p); continue }
+            built = (Point3(min(b.lo.x, p.x), min(b.lo.y, p.y), min(b.lo.z, p.z)), Point3(max(b.hi.x, p.x), max(b.hi.y, p.y), max(b.hi.z, p.z)))
+        }
+    }
+
+    private mutating func place(_ points: [Point3], _ edges: [Bool], _ id: UUID, glass: Bool = false, twoSided: Bool = false) {
+        extend(points)
         var p = points.map(spin)
         var e = edges, n = Point3(0, 0, 0)
         for i in p.indices { n = n + (p[i] - p[0]).cross(p[(i + 1) % p.count] - p[0]) }
@@ -194,11 +446,16 @@ public struct Solids {
     /// Edge flags for the same loop walked the other way.
     private static func reversed(_ e: [Bool]) -> [Bool] { Array(e.dropLast().reversed()) + e.suffix(1) }
 
-    private mutating func add(_ d: Drawing, at z: Double) {
+    private mutating func add(_ d: Drawing, at z: Double, under frames: [RoofFrame], areas: Bool) {
         let hair = d.extent.map { max($0.max.x - $0.min.x, $0.max.y - $0.min.y) * 0.0015 } ?? 0
-        for s in d.shapes {
+        for s in d.shapes where !(areas && s.isArea) {
             switch s.kind {
-            case .wall: addWall(s, in: d, at: z)
+            case .wall:
+                if let f = frames.first(where: { $0.covers(s.center) }), s.length > 0 {
+                    (trims, trimAlong, trimmed) = (f.underside, (s.b - s.a) * (1 / s.length), s.id)
+                }
+                addWall(s, in: d, at: z)
+                trims = []
             case .rectangle: prism(s.corners, from: z, to: z + s.height, s.id)
             case .stairs:
                 addStairs(s, climb: s.height, at: z)
@@ -217,7 +474,7 @@ public struct Solids {
                     let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (hair / s.length)
                     face([s.a - n, s.b - n, s.b + n, s.a + n].map { Point3($0, z) }, [true, false, true, false], s.id)
                 }
-            case .line, .text, .door, .window: break
+            case .line, .text, .door, .window, .roof, .loft: break
             }
         }
     }
@@ -292,27 +549,29 @@ public struct Solids {
         func at(_ t: Double, _ s: Double, _ h: Double) -> Point3 { Point3(w.a + u * t + n * s, z + h) }
 
         struct Hole { var from, to, sill, head: Double }
-        var holes: [Hole] = [], reached = 0.0
-        for o in d.shapes.filter({ $0.host == w.id }).sorted(by: { $0.along < $1.along }) {
-            let sill = min(max(o.lift, 0), top), head = min(sill + o.height, top)
-            let h = Hole(from: max(o.along - o.span / 2, reached), to: o.along + o.span / 2, sill: sill, head: head)
-            guard h.to > h.from, h.head > h.sill else { continue }
-            holes.append(h)
-            reached = h.to
-        }
+        let holes = d.shapes.filter { $0.host == w.id }.compactMap { o -> Hole? in
+            let sill = min(max(o.lift, 0), top)
+            let h = Hole(from: max(o.along - o.span / 2, start), to: min(o.along + o.span / 2, end), sill: sill, head: min(sill + o.height, top))
+            return h.to > h.from && h.head > h.sill ? h : nil
+        }.sorted { $0.from < $1.from }
 
-        func stand(_ t0: Double, _ t1: Double, _ from: Double, _ to: Double) {
-            guard t1 - t0 > 1e-6 else { return }
-            block([w.a + u * t0 - n * half, w.a + u * t1 - n * half, w.a + u * t1 + n * half, w.a + u * t0 + n * half], z + from, z + to)
+        // The wall in upright strips between the sides of the holes, each with the stretches of it that are solid.
+        var stops: [Double] = []
+        for t in ([start, end] + holes.flatMap { [$0.from, $0.to] }).sorted() where stops.last.map({ t - $0 > 1e-6 }) ?? true { stops.append(t) }
+        let strips = zip(stops, stops.dropFirst()).map { t0, t1 -> (from: Double, to: Double, solid: [(Double, Double)]) in
+            var solid: [(Double, Double)] = [], z = 0.0
+            for h in holes.filter({ $0.from < (t0 + t1) / 2 && $0.to > (t0 + t1) / 2 }).sorted(by: { $0.sill < $1.sill }) {
+                if h.sill - z > 1e-6 { solid.append((z, h.sill)) }
+                z = max(z, h.head)
+            }
+            if top - z > 1e-6 { solid.append((z, top)) }
+            return (t0, t1, solid)
         }
-        var past = start
-        for h in holes {
-            stand(past, h.from, 0, top)
-            stand(h.from, h.to, 0, h.sill)
-            stand(h.from, h.to, h.head, top)
-            past = h.to
+        for c in strips {
+            for (low, high) in c.solid {
+                block([w.a + u * c.from - n * half, w.a + u * c.to - n * half, w.a + u * c.to + n * half, w.a + u * c.from + n * half], z + low, z + high)
+            }
         }
-        stand(past, end, 0, top)
 
         // Stretches of this wall's faces that run inside a wall at least as tall have no edge to draw.
         let others = d.shapes.filter { $0.kind == .wall && $0.id != w.id && $0.height >= top && $0.length > 0 }.map(d.outline)
@@ -348,34 +607,21 @@ public struct Solids {
                 let p = tz.map { at($0.0, s, $0.1) }, e = tz.map(\.2)
                 if s < 0 { face(p, e, w.id) } else { face(p.reversed(), Self.reversed(e), w.id) }
             }
-            /// A full-height stretch between holes; its ends show an edge only alongside a hole.
-            func pier(_ t0: Double, _ t1: Double, _ left: Hole?, _ right: Hole?) {
-                guard t1 - t0 > 1e-6 else { return }
-                func upright(_ t: Double, _ h: Hole?, _ free: Bool, up: Bool) -> [(Double, Double, Bool)] {
-                    var pts: [(Double, Double, Bool)] = [(t, 0, h == nil ? free : false)]
-                    if let h {
-                        if h.sill > 1e-6 { pts.append((t, h.sill, true)) } else { pts[0].2 = true }
-                        if h.head < top - 1e-6 { pts.append((t, h.head, false)) }
-                    }
-                    if up { return pts }
-                    let zs = pts.map(\.1) + [top], show = pts.map(\.2)
-                    return (0..<pts.count).reversed().map { (t, zs[$0 + 1], show[$0]) }
-                }
-                side(run(t0, t1, hidden).map { ($0.0, 0, $0.1) } + upright(t1, right, ends(t1, s), up: true)
-                    + run(t1, t0, hidden).map { ($0.0, top, $0.1) } + upright(t0, left, ends(t0, s), up: false))
+            /// Up a side of strip `i`, each point with whether the line after it shows: beside a hole, or where the wall ends.
+            func upright(_ i: Int, _ t: Double, _ low: Double, _ high: Double, beside j: Int) -> [(Double, Bool)] {
+                guard strips.indices.contains(j) else { return [(low, ends(t, s))] }
+                let next = strips[j].solid, cuts = next.flatMap { [$0.0, $0.1] }.filter { $0 > low + 1e-6 && $0 < high - 1e-6 }.sorted()
+                return zip([low] + cuts, cuts + [high]).map { a, b in (a, !next.contains { $0.0 < (a + b) / 2 && (a + b) / 2 < $0.1 }) }
             }
-            var at0 = start
-            for (i, h) in holes.enumerated() {
-                pier(at0, h.from, i > 0 ? holes[i - 1] : nil, h)
-                if h.sill > 1e-6 {
-                    side(run(h.from, h.to, hidden).map { ($0.0, 0, $0.1) } + [(h.to, 0, false), (h.to, h.sill, true), (h.from, h.sill, false)])
+            for (i, c) in strips.enumerated() {
+                for (low, high) in c.solid {
+                    let right = upright(i, c.to, low, high, beside: i + 1), left = upright(i, c.from, low, high, beside: i - 1)
+                    let foot = run(c.from, c.to, low < 1e-6 ? hidden : []), head = run(c.to, c.from, high > top - 1e-6 ? hidden : [])
+                    // Walked back down, a point's line is the one below it.
+                    let down = left.indices.reversed().map { k in (c.from, k + 1 < left.count ? left[k + 1].0 : high, left[k].1) }
+                    side(foot.map { ($0.0, low, $0.1) } + right.map { (c.to, $0.0, $0.1) } + head.map { ($0.0, high, $0.1) } + down)
                 }
-                if h.head < top - 1e-6 {
-                    side([(h.from, h.head, true), (h.to, h.head, false)] + run(h.to, h.from, hidden).map { ($0.0, top, $0.1) } + [(h.from, top, false)])
-                }
-                at0 = h.to
             }
-            pier(at0, end, holes.last, nil)
         }
 
         // Top, broken only where a hole reaches it.
@@ -431,25 +677,14 @@ public struct Solids {
     }
 
     private static func split(_ f: Face, by p: Face, _ front: inout [Face], _ back: inout [Face], _ level: inout [Face]) {
-        let d = f.points.map { ($0 - p.points[0]).dot(p.normal) }
-        let side = d.map { $0 > tolerance ? 1 : $0 < -tolerance ? -1 : 0 }
-        let (ahead, behind) = (side.contains(1), side.contains(-1))
-        if !ahead && !behind { return level.append(f) }
-        if !behind { return front.append(f) }
-        if !ahead { return back.append(f) }
-        var a = f, b = f
-        (a.points, a.edges, b.points, b.edges) = ([], [], [], [])
-        for i in f.points.indices {
-            let j = (i + 1) % f.points.count, (s, t) = (side[i], side[j]), e = f.edges[i]
-            if s >= 0 { a.points.append(f.points[i]); a.edges.append(s == 0 && t < 0 ? false : e) }
-            if s <= 0 { b.points.append(f.points[i]); b.edges.append(s == 0 && t > 0 ? false : e) }
-            if s * t < 0 {
-                let m = f.points[i] + (f.points[j] - f.points[i]) * (d[i] / (d[i] - d[j]))
-                a.points.append(m); a.edges.append(t > 0 ? e : false)
-                b.points.append(m); b.edges.append(t < 0 ? e : false)
-            }
+        let h = Half(p.normal, through: p.points[0])
+        if f.points.allSatisfy({ abs(h($0)) <= Sheet.tolerance }) { return level.append(f) }
+        let (beyond, within) = Sheet(points: f.points, edges: f.edges).cut(h, edge: false)
+        for (piece, isFront) in [(beyond, true), (within, false)] {
+            guard let piece else { continue }
+            var g = f
+            (g.points, g.edges) = (piece.points, piece.edges)
+            if isFront { front.append(g) } else { back.append(g) }
         }
-        if a.points.count > 2 { front.append(a) }
-        if b.points.count > 2 { back.append(b) }
     }
 }

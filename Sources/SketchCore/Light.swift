@@ -1,20 +1,37 @@
 import Foundation
 
-/// Something that stands in the light: a flat convex outline, from one height to another.
+/// Something that stands in the light: a flat convex outline, from one height to another, and within any planes that cut it.
 struct Block {
-    var loop: [Point]
-    var from, to: Double
+    let loop: [Point]
+    let from, to: Double
+    let cuts: [Half]
+    private let solid: [Sheet]
+
+    init(loop: [Point], from: Double, to: Double, cuts: [Half] = []) {
+        (self.loop, self.from, self.to, self.cuts) = (loop, from, to, cuts)
+        var all = Sheet.solid(loop, from, to, cuts)
+        // The cut faces too: where two of them meet is a corner no other side has.
+        if !all.isEmpty, !cuts.isEmpty {
+            let (x, y) = (loop.map(\.x), loop.map(\.y)), sides = Solids.upright(loop) + [Half(Point3(0, 0, 1), to), Half(Point3(0, 0, -1), -from)]
+            let box = [Point(x.min()!, y.min()!), Point(x.max()!, y.min()!), Point(x.max()!, y.max()!), Point(x.min()!, y.max()!)]
+            for (i, h) in cuts.enumerated() where abs(h.n.z) > 1e-6 {
+                let face = Sheet(points: box.map { Point3($0, (h.c - h.n.x * $0.x - h.n.y * $0.y) / h.n.z) }, edges: box.map { _ in false })
+                if let s = face.within(sides + cuts.indices.filter { $0 != i }.map { cuts[$0] }) { all.append(s) }
+            }
+        }
+        solid = all
+    }
+    var isEmpty: Bool { solid.isEmpty }
 
     /// The corners of the part in front of a plane, including where the plane cuts it.
     func inFront(of p: Point3, _ n: Point3) -> [Point3] {
-        let low = loop.map { Point3($0, from) }, high = loop.map { Point3($0, to) }
-        func d(_ q: Point3) -> Double { (q - p).dot(n) - 0.01 }
-        var out = (low + high).filter { d($0) > 0 }
-        guard !out.isEmpty else { return [] }
-        for i in loop.indices {
-            let j = (i + 1) % loop.count
-            for (a, b) in [(low[i], low[j]), (high[i], high[j]), (low[i], high[i])] where d(a) * d(b) < 0 {
-                out.append(a + (b - a) * (d(a) / (d(a) - d(b))))
+        var out: [Point3] = []
+        for s in solid {
+            let d = s.points.map { ($0 - p).dot(n) - 0.01 }
+            for i in d.indices {
+                let j = (i + 1) % d.count
+                if d[i] > 0 { out.append(s.points[i]) }
+                if d[i] * d[j] < 0 { out.append(s.points[i] + (s.points[j] - s.points[i]) * (d[i] / (d[i] - d[j]))) }
             }
         }
         return out
@@ -51,7 +68,8 @@ public enum Light {
 
     /// The outline of a set of points, always wound the same way.
     static func hull(_ points: [Point]) -> [Point] {
-        let p = points.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
+        // Sorted along an odd angle: corners often line up with the page, and rounding would put those out of order.
+        let p = points.map { ($0, $0.x * 0.7412 + $0.y * 0.6713) }.sorted { $0.1 < $1.1 }.map(\.0)
         func half(_ p: [Point]) -> [Point] {
             var h: [Point] = []
             for q in p {
@@ -74,5 +92,7 @@ extension Face {
 
     /// Of the two walls in view, the one on the left.
     public var facesLeft: Bool { abs(normal.y) > abs(normal.x) }
+    /// A roof slope, or its underside.
+    public var isSlope: Bool { abs(normal.z) > 0.01 && normal.z < 0.999 }
     public var isLevelGround: Bool { normal.z > 0.999 }
 }

@@ -9,20 +9,20 @@ enum Export {
     /// PNG of the open floor, or of the 3/4 view if that is showing. Always on white, whatever the Mac's appearance.
     static func picture(of editor: Editor, paper: Bool) -> Data? {
         if editor.peek != nil {
-            return standing(editor.peekFaces, setup: editor.setup)
+            return standing(editor.peekScene, setup: editor.setup)
         }
-        return plan(editor.drawing, setup: editor.setup, paper: paper)
+        return plan(editor.drawing, headroom: editor.headroom, setup: editor.setup, paper: paper)
     }
 
     /// PNG of the 3/4 view. `sharpness` is pixels per point.
-    static func standing(_ faces: [Face], setup: Setup, sharpness: Double = 2) -> Data? {
+    static func standing(_ scene: Solids.Scene, setup: Setup, sharpness: Double = 2) -> Data? {
         let size = CGSize(width: 1400, height: 1000)
-        guard let r = Renderer.framing(faces, size: size, margin: 40, setup: setup) else { return nil }
-        return png(size, sharpness) { r.draw(faces) }
+        guard let r = Renderer.framing(scene.frame, size: size, margin: 40, setup: setup) else { return nil }
+        return png(size, sharpness) { r.draw(scene) }
     }
 
     /// PNG of one floor from above, with the floor below showing through if it is given. `sharpness` is pixels per point.
-    static func plan(_ d: Drawing, over below: Drawing? = nil, setup: Setup, paper: Bool, sharpness: Double = 2) -> Data? {
+    static func plan(_ d: Drawing, over below: Drawing? = nil, headroom: [Headroom] = [], setup: Setup, paper: Bool, sharpness: Double = 2) -> Data? {
         var all = d
         all.shapes += below?.shapes ?? []
         guard let (lo, hi) = all.extent else { return nil }
@@ -33,6 +33,7 @@ enum Export {
             if paper { r.drawPaper() }
             if let below { r.drawFaint(below) }
             r.draw(d, active: [])
+            r.drawHeadroom(headroom)
             r.drawDimensions(d)
         }
     }
@@ -172,6 +173,7 @@ enum Export {
                 g.translateBy(x: a.minX, y: a.minY)
                 if o.paper { r.drawPaper() }
                 r.draw(d, active: [])
+                r.drawHeadroom(Solids.headroom(floors.map(\.drawing), floor: s.floor, clear: Renderer.standing(setup.units)))
                 r.drawDimensions(d)
                 g.restoreGState()
                 drawFooter(s, name: name, floor: floors.count > 1 ? floors[s.floor].name : nil, scale: scaleName, metric: setup.units == .metric)

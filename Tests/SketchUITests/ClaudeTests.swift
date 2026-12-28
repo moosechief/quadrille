@@ -172,6 +172,76 @@ struct ClaudeTests {
         #expect(try ClaudeTools.run("get_drawing", [:], on: editor, called: "Test").text.contains("30° counterclockwise"))
     }
 
+    @Test func claudeCanMarkAreas() throws {
+        try plan()
+        let rooms = try run("get_drawing").components(separatedBy: "\nDoors")[0]
+        let said = try run("add_area", ["name": "Breakfast", "kind": "floor", "x": "1 ft", "y": "1 ft", "width": "5 ft", "depth": "5 ft"])
+        #expect(said.contains("- Breakfast ") && said.contains(": floor, 5' x 5', 25 sq ft") && said.contains("in the area Breakfast"), "\(said)")
+        #expect(said.components(separatedBy: "\nDoors")[0] == "Done.\n\n" + rooms, "\(said)")
+        try run("add_area", ["name": "Garden", "kind": "landscape", "round": true, "x": "-30 ft", "y": "0", "width": "20 ft", "depth": "10 ft"])
+        let ell: [[String: Any]] = [("0", "50 ft"), ("30 ft", "50 ft"), ("30 ft", "60 ft"), ("10 ft", "60 ft"), ("10 ft", "80 ft"), ("0", "80 ft")].map { ["x": $0.0, "y": $0.1] }
+        let drive = try run("add_area", ["name": "Driveway", "kind": "landscape", "points": ell])
+        #expect(drive.contains("- Driveway ") && drive.contains("landscape, 30' x 30', 500 sq ft") && drive.contains("157 sq ft"), "\(drive)")
+        for bad: [String: Any] in [["name": "garden", "kind": "floor", "x": "0", "y": "0", "width": "5 ft", "depth": "5 ft"], ["name": "A", "kind": "lawn"], ["name": "A", "kind": "floor", "x": "0", "y": "0", "width": "5 ft"],
+                                   ["name": "Kitchen", "kind": "floor", "x": "0", "y": "0", "width": "5 ft", "depth": "5 ft"], ["name": "A", "kind": "floor", "points": [["x": "0", "y": "0"]]]] {
+            #expect(!refusal("add_area", bad).isEmpty, "\(bad)")
+        }
+        func look(_ labels: Bool) throws -> Data? { try ClaudeTools.run("get_picture", ["view": "southeast", "labels": labels], on: editor, called: "Test").picture }
+        #expect(try look(true) != look(false))
+        // Its name goes with it, so it doesn't become the room's.
+        let id = String(try #require(said.components(separatedBy: "- Breakfast ").last?.prefix(while: { $0 != ":" })))
+        let after = try run("remove", ["ids": [id]])
+        #expect(!after.contains("Breakfast") && after.contains("Garden"), "\(after)")
+    }
+
+    @Test func claudeCanRoofTheHouse() throws {
+        func look(_ a: [String: Any]) throws -> ClaudeTools.Answer { try ClaudeTools.run("get_picture", a, on: editor, called: "Test") }
+        #expect(refusal("add_roof", ["shape": "gable"]).contains("no walls"))
+        try plan()
+        #expect(throws: (any Error).self) { try look(["view": "southeast", "roof": "on"]) }
+        // An L: two crossing pieces.
+        let said = try run("add_roof", ["shape": "gable", "slope": "8/12", "overhang": "18 in"])
+        #expect(said.components(separatedBy: ": Gable, over").count == 3 && said.contains("slope 8/12") && said.contains("overhang 1' 6\""), "\(said)")
+        #expect(refusal("add_roof", ["shape": "hip"]).contains("already a roof"))
+        #expect(Set(try ["off", "cutaway", "on"].map { try look(["view": "southeast", "roof": $0]).picture }).count == 3)
+        #expect(throws: (any Error).self) { try look(["roof": "on"]) }
+        #expect(throws: (any Error).self) { try look(["view": "southeast", "roof": "half"]) }
+        editor.undo()
+        #expect(refusal("add_roof", ["shape": "a-frame"]).contains("wings"))
+        for bad: [String: Any] in [["shape": "dome"], ["shape": "gable", "slope": "6"], ["shape": "gable", "rooms": ["Attic"]], ["shape": "shed", "ridge": "east-west"], ["shape": "gable", "climbs": "north"],
+                                   ["shape": "a-frame", "rooms": ["Kitchen"], "slope": "10 degrees"], ["shape": "gable", "overhang": "20 ft"]] {
+            #expect(!refusal("add_roof", bad).isEmpty, "\(bad)")
+        }
+        let shed = try run("add_roof", ["shape": "shed", "rooms": ["Kitchen", "Dining"], "climbs": "south", "overhang": "0"])
+        #expect(shed.contains("Shed, over 23' 7 1/2\" x 14' 9\"") && shed.contains("climbs toward the south") && shed.contains("overhang 0"), "\(shed)")
+    }
+
+    @Test func claudeCanBuildAnAFrameWithALoft() throws {
+        try run("add_rooms", ["rooms": [["name": "Great room", "width": "24 ft", "depth": "18 ft"], ["name": "Bath", "width": "24 ft", "depth": "10 ft", "next_to": "Great room", "side": "north"]]])
+        let said = try run("add_roof", ["shape": "a-frame", "ridge": "north-south"])
+        #expect(said.contains("A-frame, over 24' 9\" x") && said.contains("ridge runs north-south") && said.contains("An A-frame's ceiling is 5' high along"), "\(said)")
+        #expect(said.contains("- Great room: 24' x 18'"))
+        try run("add_floor", ["name": "Loft"])
+        let whole = try run("get_drawing")
+        #expect(whole.contains("- unnamed room: ") && whole.contains("floor inside the A-frame") && whole.contains("from end to end"), "\(whole)")
+        let loft = try run("set_loft", ["depth": "12 ft", "against": "north", "railing": true])
+        #expect(loft.contains("x 12' centered") && loft.contains("open to below past the edge"), "\(loft)")
+        #expect(editor.drawing.shapes.filter { $0.kind == .wall }.map(\.height) == [36])
+        try run("set_loft", ["depth": "14 ft", "against": "south", "railing": true])
+        #expect(editor.drawing.shapes.filter { $0.kind == .wall }.count == 1)
+        for bad: [String: Any] in [["depth": "12 ft"], ["depth": "12 ft", "against": "east"], ["depth": "90 ft", "against": "north"], ["railing": true], ["floor": "Floor 1"]] {
+            #expect(!refusal("set_loft", bad).isEmpty, "\(bad)")
+        }
+        #expect(refusal("add_roof", ["shape": "gable"]) != "")
+        #expect(refusal("add_roof", ["floor": "Floor 1", "shape": "gable"]).contains("already a roof"))
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+            for v in ["off", "cutaway", "on"] { try ClaudeTools.run("get_picture", ["view": "southeast", "roof": v], on: editor, called: "Test").picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-aframe-\(v).png")) }
+        }
+    }
+
+    private typealias Shape = SketchCore.Shape
+    private typealias Point = SketchCore.Point
+
     @Test func picturesAreASizeClaudeCanSee() throws {
         try plan()
         let png = try #require(try ClaudeTools.run("get_picture", [:], on: editor, called: "Test").picture)
@@ -218,7 +288,7 @@ struct ClaudeTests {
         #expect(replies.compactMap { $0["id"] as? Int } == [1, 2, 3, 4, 5, 6])
         let results = replies.map { $0["result"] as? [String: Any] }
         #expect(results[0]?["protocolVersion"] as? String == "2025-06-18")
-        #expect((results[1]?["tools"] as? [Any])?.count == 9)
+        #expect((results[1]?["tools"] as? [Any])?.count == 12)
         #expect(results[2]?["isError"] as? Bool == false && editor.drawing.rooms.first?.name == "Den")
         #expect((results[3]?["content"] as? [[String: Any]])?.last?["mimeType"] as? String == "image/png")
         #expect(replies[4]["error"] != nil && replies[5]["error"] != nil)

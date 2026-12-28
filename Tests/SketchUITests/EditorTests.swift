@@ -719,4 +719,317 @@ final class EditorTests {
         blank.sunTime = .midday
         #expect(blank.daylight == nil)
     }
+
+    /// Pictures of every kind of roof, to look at.
+    @Test func roofPictures() throws {
+        typealias Shape = SketchCore.Shape
+        var d = Drawing(), loft = Drawing()
+        let south = Shape(.wall, Point(0, 381.75), Point(288, 381.75)), north = Shape(.wall, Point(0, 2.25), Point(288, 2.25))
+        var glass = Shape(.window, on: south, along: 144), left = Shape(.window, on: south, along: 75), right = Shape(.window, on: south, along: 213)
+        (glass.span, glass.height, glass.lift) = (72, 72, 96)
+        for i in [0, 1] { if i == 0 { (left.span, left.height, left.lift) = (36, 54, 20) } else { (right.span, right.height, right.lift) = (36, 54, 20) } }
+        var door = Shape(.door, on: south, along: 144)
+        door.span = 40
+        d.add([south, north, door, glass, left, right, Shape(.wall, Point(0, 190), Point(288, 190)), .stairs(at: Point(196, 200), up: .north)])
+        d.add([Shape(.door, on: d.shapes[6], along: 100)])
+        d.add([.roof(.aFrame, Point(0, 0), Point(288, 384))])
+        var rail = Shape(.wall, Point(80, 190), Point(208, 190))
+        rail.height = 36
+        loft.add([Shape(.wall, Point(80, 2.25), Point(208, 2.25)), rail])
+        var bed = Shape(.rectangle, Point(110, 30), Point(170, 110))
+        bed.height = 22
+        loft.add([bed])
+
+        func house(_ style: RoofStyle) throws -> Drawing {
+            var d = Drawing()
+            try d.addRoom(at: Point(0, 0), width: 180, depth: 204, thickness: 4.5)
+            try d.addRoom(at: Point(184.5, 0), width: 140, depth: 204, thickness: 4.5)
+            let s = d.shapes.filter { $0.kind == .wall && $0.a.y > 200 && $0.b.y > 200 }
+            d.add([Shape(.door, on: s[0], along: 60), Shape(.window, on: s[1], along: 70), .roof(style, Point(-4.5, -4.5), Point(329, 208.5))])
+            return d
+        }
+        var ell = Drawing()
+        try ell.addRoom(at: Point(0, 0), width: 360, depth: 180, thickness: 4.5)
+        try ell.addRoom(at: Point(0, 184.5), width: 150, depth: 160, thickness: 4.5)
+        ell.add([.roof(.gable, Point(-4.5, -4.5), Point(364.5, 184.5)), .roof(.gable, Point(-4.5, 90), Point(154.5, 349), up: .east)])
+
+        var low = Drawing(), high = Drawing()
+        try low.addRoom(at: Point(0, 0), width: 200, depth: 220, thickness: 4.5)
+        try low.addRoom(at: Point(204.5, 40), width: 130, depth: 140, thickness: 4.5)
+        try high.addRoom(at: Point(0, 0), width: 200, depth: 220, thickness: 4.5)
+        low.add(low.roofs(at: Point(270, 100), under: high))
+        high.add(high.roofs(at: Point(100, 100)))
+        let sets: [(String, [Drawing], Int?)] = [("wing", [low, high], nil), ("aframe", [d, loft], nil), ("aframe1", [d, loft], 0), ("gable", [try house(.gable)], nil), ("hip", [try house(.hip)], nil), ("shed", [try house(.shed)], nil), ("ell", [ell], nil)]
+        for (name, floors, only) in sets {
+            for view in RoofView.allCases {
+                for corner in name.hasPrefix("aframe") ? [0, 1, 2] : [0] {
+                    var png: Data?
+                    let took = ContinuousClock().measure { png = Export.standing(Solids.scene(of: floors, only: only, corner: corner, roof: view), setup: Setup(.house)) }
+                    #expect(png != nil && took < .milliseconds(1500), "\(name) \(view) \(took)")
+                    if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("roof-\(name)-\(view.rawValue)-\(corner).png")) }
+                }
+            }
+        }
+    }
+
+    @Test func roofsGoOnWithOneClick() throws {
+        typealias Shape = SketchCore.Shape
+        func shot(_ name: String) throws {
+            guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+            settle()
+            let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+        }
+        func click(_ p: Point) { drag(p, p) }
+        editor.edit {
+            try? $0.addRoom(at: Point(0, 0), width: 288, depth: 180, thickness: 4.5)
+            try? $0.addRoom(at: Point(0, 184.5), width: 130, depth: 110, thickness: 4.5)
+        }
+        editor.zoomToFit()
+        press("f")
+        #expect(editor.tool == .roof)
+        click(Point(100, 60))
+        #expect(editor.tool == .select && editor.selection.count == 2 && editor.selectedShapes.allSatisfy { $0.kind == .roof && !$0.settled })
+        try shot("roof-plan-ell.png")
+        // The rooms and walls under it can still be picked, and so can it.
+        editor.selection = []
+        click(Point(292, 100))
+        #expect(editor.selected == nil || editor.selected?.kind == .wall)
+        try shot("roof-plan-idle.png")
+        editor.selection = []
+        click(Point(200, 90))
+        #expect(editor.selected?.kind == .roof)
+        try shot("roof-plan-one.png")
+        // Clicking with the tool again selects what is there.
+        press("f")
+        click(Point(100, 60))
+        #expect(editor.drawing.shapes.filter { $0.kind == .roof }.count == 2)
+        #expect(editor.file.version == 3)
+        let copy = try SketchFile(data: editor.file.data())
+        #expect(copy.floors[0].drawing == editor.drawing)
+        editor.undo()
+        #expect(!editor.hasRoof)
+        editor.redo()
+        #expect(editor.hasRoof)
+        editor.undo()
+
+        // Dragged by hand, it catches on the outside of the walls.
+        press("f")
+        drag(Point(-3, -3), Point(291, 183))
+        let r = try #require(editor.selected)
+        #expect(r.kind == .roof && r.a.isNear(Point(-4.5, -4.5)) && r.b.isNear(Point(292.5, 184.5)), "\(r.a) \(r.b)")
+        editor.edit { $0.update([r.id]) { $0.setRoof(.hip) } }
+        try shot("roof-plan-hip.png")
+
+        // An A-frame with a loft, from two end walls.
+        editor.selectAll()
+        editor.deleteSelection()
+        editor.edit { $0.add([Shape(.wall, Point(0, 2.25), Point(288, 2.25)), Shape(.wall, Point(0, 381.75), Point(288, 381.75))]) }
+        editor.zoomToFit()
+        press("f")
+        click(Point(100, 200))
+        let a = try #require(editor.selected)
+        editor.edit { $0.update([a.id]) { $0.setRoof(.aFrame) } }
+        #expect(!a.ridgeIsLevel && editor.headroom.count == 2)
+        try shot("roof-plan-aframe.png")
+        editor.addFloor(above: true)
+        #expect(editor.selected?.kind == .loft)
+        editor.selection = []
+        #expect(editor.headroom.count == 4)
+        try shot("roof-plan-loft.png")
+        #expect(Export.picture(of: editor, paper: true) != nil)
+    }
+
+    /// Everything about a loft by hand, the way a person would do it.
+    @Test func aLoftIsAFloorPulledBack() throws {
+        typealias Shape = SketchCore.Shape
+        func both(_ name: String) throws {
+            guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+            func shot(_ name: String) throws {
+                settle()
+                let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("loft-" + name + ".png"))
+            }
+            try shot(name + "-plan")
+            editor.togglePeek(); editor.roofView = .cutaway
+            try shot(name + "-34")
+            editor.togglePeek()
+        }
+        func click(_ p: Point) { drag(p, p) }
+        var loft: Shape { editor.floors[1].drawing.shapes.first { $0.kind == .loft }! }
+        press("w"); drag(Point(0, 0), Point(288, 0))
+        press("w"); drag(Point(0, 384), Point(288, 384))
+        editor.zoomToFit()
+        press("f"); click(Point(144, 200))
+        let roof = editor.selected!.id
+        editor.edit { $0.update([roof]) { $0.setRoof(.aFrame) } }
+
+        // The floor is just there, from wall to wall, and one Undo takes it away again.
+        editor.addFloor(above: true)
+        #expect(editor.selected?.kind == .loft && editor.tool == .select && loft.a.y == 2.25 && loft.b.y == 381.75)
+        try both("1-added")
+        editor.undo()
+        #expect(editor.floors.count == 1)
+        editor.redo()
+        editor.go(to: 1)
+
+        // Its end is pulled back from any spot along it, without selecting it first.
+        let left = loft.a.x, right = loft.b.x
+        drag(Point(100, 381.75), Point(90, 193))
+        #expect(loft.a == Point(left, 2.25) && loft.b.x == right && abs(loft.b.y - 192) < 3, "\(loft.a) \(loft.b)")
+        try both("2-pulled")
+        // Or its depth is typed, and the far end stays at its wall.
+        editor.selection = [loft.id]
+        press("16'"); press("\r", code: 36)
+        #expect(loft.a.y == 2.25 && abs(loft.b.y - 194.25) < 1e-6 && loft.settled, "\(loft.a) \(loft.b)")
+        // The middle doesn't drag; past the end wall it stops.
+        drag(Point(144, 100), Point(180, 130))
+        #expect(loft.a.x == left && abs(loft.b.y - 194.25) < 1e-6)
+        editor.selection = []
+        click(Point(144, 100))
+        #expect(editor.selected?.kind == .loft)
+
+        // A wall along the open edge, by eye, is a railing, caught between the slopes.
+        press("w"); drag(Point(left + 3, 195), Point(right - 3, 190))
+        let rail = try #require(editor.selected)
+        #expect(rail.kind == .wall && rail.height == 36 && abs(rail.a.x - left) < 0.01 && abs(rail.b.x - right) < 0.01 && abs(rail.a.y - 192) < 0.01 && abs(rail.b.y - 192) < 0.01, "\(rail.a) \(rail.b) \(rail.height)")
+        press("v")
+        try both("3-railing")
+        // Another wall is just a wall.
+        press("w"); drag(Point(left + 3, 98), Point(right - 3, 98))
+        #expect(editor.selected?.height == 96 && Solids.rooms(editor.floors.map(\.drawing), floor: 1).count == 2)
+        editor.undo()
+        press("v")
+        drag(loft.handles.max { $0.y < $1.y }!, Point(144, 240))
+        #expect(abs(loft.b.y - 240) < 3 && abs(editor.drawing[rail.id]!.a.y - loft.b.y + 2.25) < 0.01, "\(loft.b.y) \(editor.drawing[rail.id]!.a.y)")
+        // And back: a small drag moves it a little, not onto its own railing.
+        let edge = loft.b.y
+        drag(Point(100, edge), Point(100, edge + 13))
+        #expect(abs(loft.b.y - edge - 12) < 1.5, "\(loft.b.y - edge)")
+        editor.undo()
+        editor.undo()
+        #expect(abs(loft.b.y - 194.25) < 1e-6)
+
+        // The Roof tool finds the A-frame.
+        press("f"); click(Point(144, 100))
+        #expect(editor.floor == 0 && editor.selected?.id == roof && editor.floors[1].drawing.shapes.allSatisfy { $0.kind != .roof })
+        // A new slope or a longer house refits the loft, as one step.
+        editor.edit { $0.update([roof]) { $0.pitch = 2 } }
+        #expect(abs(loft.a.x - 54) < 1e-6)
+        editor.undo()
+        #expect(loft.a.x == left)
+
+        // Added before the roof was an A-frame, the floor still gets there.
+        editor.start(Setup(.house))
+        editor.selectAll(); editor.deleteSelection()
+        while editor.floors.count > 1 { editor.deleteFloor(1) }
+        editor.edit { $0.add([Shape(.wall, Point(0, 0), Point(288, 0)), Shape(.wall, Point(0, 384), Point(288, 384))]); $0.add($0.roofs()) }
+        editor.addFloor(above: true)
+        #expect(editor.drawing.shapes.isEmpty)
+        editor.go(to: 0)
+        editor.edit { d in d.update(Set(d.shapes.map(\.id))) { if $0.kind == .roof { $0.setRoof(.aFrame) } } }
+        #expect(editor.floors[1].drawing.shapes.map(\.kind) == [.loft])
+    }
+
+    @Test func areasAreDrawnWithABrokenOutline() throws {
+        press("r"); editor.setStyle(.dashed); drag(Point(0, 0), Point(120, 96))
+        let id = editor.selected!.id
+        #expect(editor.isArea(editor.selected!) && editor.drawing[id]?.style == .dashed)
+        // From its middle it moves, as any shape does.
+        editor.selection = []
+        press("v"); drag(Point(60, 48), Point(108, 48))
+        #expect(editor.selection == [id] && abs(editor.drawing[id]!.a.x - 48) < 3)
+        editor.setText("Porch", at: Point(80, 40), textSize: 10, existing: nil)
+        editor.togglePeek()
+        #expect(editor.hasNames && Set(editor.peekScene.faces.compactMap(\.name?.text)) == ["Porch"])
+        editor.showNames = false
+        #expect(!editor.peekScene.faces.contains { $0.name != nil } && editor.peekScene.faces.contains { $0.mark != nil })
+        editor.showNames = true
+        editor.togglePeek()
+        // On blank paper it is a drawing of a box, and nothing more.
+        editor.start(Setup(.blank))
+        #expect(!editor.isArea(editor.drawing[id] ?? editor.floors[0].drawing.shapes.first { $0.isArea } ?? SketchCore.Shape(.line, Point(0, 0), Point(1, 1))))
+    }
+
+    /// Turning, changing the light and lifting the roof all leave the house where it is on screen, at the same size.
+    @Test func theHouseHoldsStillWhenItTurns() throws {
+        editor.start(Setup(.house))
+        editor.edit { d in
+            d.shapes = []
+            try? d.addRoom(at: Point(0, 0), width: 300, depth: 150, thickness: 4.5)
+            var yard = SketchCore.Shape(.rectangle, Point(-100, 160), Point(100, 500))
+            yard.style = .dotted
+            d.add([.roof(.gable, Point(-4.5, -4.5), Point(304.5, 154.5)), yard])
+        }
+        editor.togglePeek()
+        var spots: [CGPoint] = [], zooms: Set<Double> = []
+        for time in [nil] + Daylight.Time.allCases.map(Optional.some) {
+            for season in Daylight.Season.allCases {
+                for roof in RoofView.allCases {
+                    for corner in 0..<4 {
+                        (editor.sunTime, editor.sunSeason, editor.roofView) = (time, season, roof)
+                        editor.peek?.corner = corner
+                        let scene = editor.peekScene, r = try #require(Renderer.framing(scene.frame, size: CGSize(width: 1200, height: 800), margin: 80, setup: editor.setup))
+                        // The middle of the house, turned with it.
+                        let turned: [Point] = [Point(150, 75), Point(75, -150), Point(-150, -75), Point(-75, 150)]
+                        let p = turned[corner]
+                        spots.append(r.toScreen(Face.project(Point3(p.x, p.y, 0))))
+                        zooms.insert((r.zoom * 1e9).rounded())
+                        // Everything but a long shadow stays inside the margin.
+                        let inside = CGRect(x: 79, y: 79, width: 1042, height: 642)
+                        for f in scene.faces where !f.isGround {
+                            let seen: [CGPoint] = f.outline.map { r.toScreen($0) }
+                            #expect(seen.allSatisfy { inside.contains($0) })
+                        }
+                    }
+                }
+            }
+        }
+        let first = spots[0]
+        let still = spots.allSatisfy { abs($0.x - 600) < 1e-6 && abs($0.y - first.y) < 1e-6 }
+        #expect(zooms.count == 1 && still, "\(zooms) \(spots.prefix(4))")
+    }
+
+    @Test func areaPictures() throws {
+        typealias Shape = SketchCore.Shape
+        func words(_ s: String, _ x: Double, _ y: Double, _ size: Double = 10) -> Shape {
+            let m = Editor.measure(s, textSize: size)
+            return Shape(text: s, at: Point(x - m.x / 2, y - m.y / 2), textSize: size, size: m)
+        }
+        func area(_ s: Shape, _ style: LineStyle) -> Shape { var s = s; s.style = style; return s }
+        var d = Drawing(), up = Drawing()
+        try d.addRoom(at: Point(0, 0), width: 264, depth: 216, thickness: 4.5)
+        try d.addRoom(at: Point(268.5, 0), width: 144, depth: 132, thickness: 4.5)
+        try d.addRoom(at: Point(268.5, 136.5), width: 144, depth: 79.5, thickness: 4.5)
+        d.add([words("Living", 80, 70), area(Shape(.rectangle, Point(150, 110), Point(264, 216)), .dashed), words("Dining", 207, 165), words("Bedroom", 340, 66), words("Bath", 340, 176),
+               area(Shape(.rectangle, Point(40, 220.5), Point(230, 300)), .dashed), words("Porch", 135, 260),
+               area(Shape(polygon: [Point(290, 230), Point(410, 230), Point(410, 460), Point(560, 460), Point(560, 560), Point(290, 560)]), .dotted), words("Driveway", 350, 400, 16),
+               area(Shape(.ellipse, Point(-220, 10), Point(-40, 250)), .dotted), words("Garden", -130, 130, 16)])
+        try up.addRoom(at: Point(0, 0), width: 264, depth: 216, thickness: 4.5)
+        up.add([words("Studio", 130, 100), area(Shape(.ellipse, Point(90, 180), Point(200, 290)), .dashed), words("Balcony", 145, 255)])
+        let dir = ProcessInfo.processInfo.environment["SHOTS"]
+        for corner in 0..<4 {
+            var png: Data?
+            let took = ContinuousClock().measure { let s = Solids.scene(of: [d], corner: corner); png = Export.standing(s, setup: Setup(.house)) }
+            #expect(took < .milliseconds(1500), "\(took)")
+            if let dir { try png?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("area-\(corner).png")) }
+        }
+        guard let dir else { return }
+        let s = Solids.scene(of: [d, up], corner: 0)
+        try Export.standing(s, setup: Setup(.house))!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("area-two.png"))
+        editor.start(Setup(.house))
+        editor.selectAll(); editor.deleteSelection()
+        editor.edit { $0.add(d.shapes) }
+        editor.zoomToFit()
+        editor.selection = [d.shapes.first { $0.isArea }!.id]
+        for name in ["plan", "dark"] {
+            settle()
+            let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("area-\(name).png"))
+            editor.togglePeek()
+        }
+    }
 }

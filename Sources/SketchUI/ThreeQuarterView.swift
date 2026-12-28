@@ -7,10 +7,10 @@ struct ThreeQuarterView: View {
     @ObservedObject var editor: Editor
 
     var body: some View {
-        let peek = editor.peek ?? .init(), faces = editor.peekFaces
-        Picture(faces: faces, setup: editor.setup)
+        let peek = editor.peek ?? .init(), scene = editor.peekScene
+        Picture(scene: scene, setup: editor.setup)
             .overlay {
-                if faces.isEmpty { Text("Nothing on this floor to show yet.").font(.title3).foregroundStyle(.secondary) }
+                if scene.faces.isEmpty { Text("Nothing on this floor to show yet.").font(.title3).foregroundStyle(.secondary) }
             }
             .overlay(alignment: .top) {
                 HStack(spacing: 14) {
@@ -26,9 +26,20 @@ struct ThreeQuarterView: View {
                             Text("All Floors").tag(true)
                         }.pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
+                    if editor.hasRoof {
+                        Divider().frame(height: 16)
+                        Text("Roof").foregroundStyle(.secondary)
+                        Picker("Roof", selection: $editor.roofView) {
+                            ForEach(RoofView.allCases, id: \.self) { Text($0.rawValue.capitalized) }
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Hide the roof, cut it open to look inside, or show it whole")
+                    }
                     if editor.setup.hasWalls {
                         Divider().frame(height: 16)
                         LightMenu(editor: editor)
+                    }
+                    if editor.hasNames {
+                        Divider().frame(height: 16)
+                        Toggle("Labels", isOn: $editor.showNames).toggleStyle(.checkbox).help("Show the names of rooms and areas")
                     }
                     Divider().frame(height: 16)
                     Button("Done") { editor.togglePeek() }.help("Back to drawing (Esc)")
@@ -72,17 +83,17 @@ struct ThreeQuarterView: View {
     }
 
     private struct Picture: NSViewRepresentable {
-        let faces: [Face]
+        let scene: Solids.Scene
         let setup: Setup
         func makeNSView(context: Context) -> PictureView { PictureView() }
         func updateNSView(_ v: PictureView, context: Context) {
-            (v.faces, v.setup) = (faces, setup)
+            (v.scene, v.setup) = (scene, setup)
             v.needsDisplay = true
         }
     }
 
     private final class PictureView: NSView {
-        var faces: [Face] = []
+        var scene = Solids.Scene()
         var setup = Setup(.blank)
         override var isFlipped: Bool { true }
         override func mouseDown(with event: NSEvent) {}   // keeps clicks off the drawing underneath
@@ -91,7 +102,7 @@ struct ThreeQuarterView: View {
         override func draw(_ dirty: NSRect) {
             NSColor.textBackgroundColor.setFill()
             bounds.fill()
-            Renderer.framing(faces, size: bounds.size, margin: 80, setup: setup)?.draw(faces)
+            Renderer.framing(scene.frame, size: bounds.size, margin: 80, setup: setup)?.draw(scene)
         }
     }
 }

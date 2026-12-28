@@ -57,6 +57,9 @@ enum ClaudeTools {
             return Answer(text: describe(editor, floor: i, called: name))
         case "get_picture":
             let view = a["view"] as? String ?? "above", light = try daylight(a, editor)
+            guard let roof = RoofView(rawValue: a["roof"] as? String ?? "off") else { throw Refusal("roof has to be one of: \(RoofView.allCases.map(\.rawValue).joined(separator: ", ")).") }
+            if roof != .off, view == "above" { throw Refusal("The roof shows only when the house is standing up. Give a view from a corner too. From above, roofs are always outlined.") }
+            if roof != .off, !editor.hasRoof { throw Refusal("There is no roof yet. Use add_roof.") }
             if light != nil, view == "above" { throw Refusal("Sunlight shows only when the house is standing up. Give a view from a corner too.") }
             if view != "above" {
                 // In the order the 3/4 view turns through them.
@@ -64,13 +67,13 @@ enum ClaudeTools {
                 guard let corner = corners.firstIndex(of: view) else { throw Refusal("view has to be above, \(corners.joined(separator: ", ")).") }
                 // One floor if it was named, else the whole house.
                 let one = a["floor"] != nil || editor.floors.count == 1
-                let shown = one ? [editor.floors[i]] : editor.floors, below = one && i > 0 ? editor.floors[i - 1].drawing : nil
-                let faces = Solids.picture(of: shown.map(\.drawing), over: below, corner: corner, light: light)
-                guard let png = Export.standing(faces, setup: editor.setup, sharpness: 1) else { throw Refusal("There is nothing standing to show yet.") }
-                return Answer(text: "\"\(name)\", \(one ? editor.floors[i].name : "all floors"), standing up without a roof, seen from the \(view) and above." + (light.map { sun($0, on: shown, over: below) } ?? ""), picture: png)
+                let only = one ? i : nil
+                let scene = Solids.scene(of: editor.floors.map(\.drawing), only: only, corner: corner, light: light, roof: roof, names: a["labels"] as? Bool ?? true)
+                guard let png = Export.standing(scene, setup: editor.setup, sharpness: 1) else { throw Refusal("There is nothing standing to show yet.") }
+                return Answer(text: "\"\(name)\", \(one ? editor.floors[i].name : "all floors"), standing up \(!editor.hasRoof ? "without a roof" : roof == .off ? "with its roof hidden" : roof == .on ? "with its roof on" : "with its roof cut away"), seen from the \(view) and above." + (light.map { sun($0, on: editor.floors, only: only) } ?? ""), picture: png)
             }
             let below = i > 0 ? editor.floors[i - 1] : nil
-            guard let png = Export.plan(editor.floors[i].drawing, over: below?.drawing, setup: editor.setup, paper: true, sharpness: 1) else { throw Refusal("That floor is empty.") }
+            guard let png = Export.plan(editor.floors[i].drawing, over: below?.drawing, headroom: Solids.headroom(editor.floors.map(\.drawing), floor: i, clear: Renderer.standing(editor.units)), setup: editor.setup, paper: true, sharpness: 1) else { throw Refusal("That floor is empty.") }
             let faint = below.map { $0.drawing.shapes.isEmpty ? "" : " \($0.name), the floor below, shows through faintly." } ?? ""
             return Answer(text: "\"\(name)\", \(editor.floors[i].name), seen from above. North is up." + faint, picture: png)
         case "add_floor":
@@ -81,7 +84,7 @@ enum ClaudeTools {
             guard place == "above" || place == "below" else { throw Refusal("position has to be above or below.") }
             editor.addFloor(above: place == "above", name: title.isEmpty ? nil : title)
             return Answer(text: "Done.\n\n" + describe(editor, floor: editor.floor, called: name))
-        case "add_rooms", "add_openings", "add_stairs", "move_wall", "remove":
+        case "add_rooms", "add_area", "add_openings", "add_stairs", "add_roof", "set_loft", "move_wall", "remove":
             guard editor.setup.hasWalls else { throw Refusal("\"\(name)\" isn't a house drawing, so it has no walls. Use start_drawing for a house.") }
         default:
             throw Refusal("Quadrille has no tool called \(tool).")
@@ -89,18 +92,30 @@ enum ClaudeTools {
         editor.finishText()  // words the person is still typing go in first
         var d = editor.floors[i].drawing
         let old = Set(d.shapes.map(\.id))
+        // The rooms of this floor as changed so far, counting an A-frame as side walls.
+        let rooms: Rooms = { d in
+            var house = editor.floors.map(\.drawing)
+            house[i] = d
+            return Solids.rooms(house, floor: i)
+        }
         switch tool {
-        case "add_rooms": try each(a, "rooms") { try addRoom($0, to: &d, editor.setup, from: corner(for: i, of: editor)) }
-        case "add_openings": try each(a, "openings") { try addOpening($0, to: &d) }
-        case "add_stairs": try addStairs(a, to: &d)
-        case "move_wall": try moveWall(a, in: &d)
-        default: try remove(a, from: &d)
+        case "add_rooms": try each(a, "rooms") { try addRoom($0, to: &d, rooms, editor.setup, from: corner(for: i, of: editor)) }
+        case "add_area": try addArea(a, to: &d, rooms)
+        case "add_openings": try each(a, "openings") { try addOpening($0, to: &d, rooms) }
+        case "add_stairs": try addStairs(a, to: &d, rooms)
+        case "add_roof": try addRoof(a, to: &d, rooms, above: editor.floors[(i + 1)...].map(\.drawing))
+        case "set_loft": try setLoft(a, in: &d, house: editor.floors.map(\.drawing), floor: i, editor.setup)
+        case "move_wall": try moveWall(a, in: &d, rooms)
+        default: try remove(a, from: &d, rooms)
+        }
+        if tool == "add_roof", let there = d.shapes.first(where: { $0.kind == .roof && !old.contains($0.id) }), Solids.aFrame(editor.floors.map(\.drawing), over: there.center, floor: i) != nil {
+            throw Refusal("Nothing was changed. This floor is inside an A-frame, which is its roof already.")
         }
         editor.go(to: i)  // so the person sees it happen
         editor.edit { $0 = d }
         editor.selection = editor.selection.filter { d[$0] != nil }
         editor.typing = nil
-        if tool == "add_rooms", let (lo, hi) = d.bounds(of: Set(d.shapes.map(\.id)).subtracting(old)) {
+        if tool == "add_rooms" || tool == "add_area", let (lo, hi) = d.bounds(of: Set(d.shapes.map(\.id)).subtracting(old)) {
             let (p, q) = (editor.toScreen(lo), editor.toScreen(hi))
             if p.x < 0 || p.y < 0 || q.x > editor.canvasSize.width || q.y > editor.canvasSize.height { editor.zoomToFit() }
         }
@@ -155,9 +170,11 @@ enum ClaudeTools {
         return v
     }
 
-    private static func room(_ name: Any?, in d: Drawing) throws -> Room {
+    private typealias Rooms = (Drawing) -> [Room]
+
+    private static func room(_ name: Any?, in all: [Room]) throws -> Room {
         guard let name = name as? String else { throw Refusal("the name of a room is missing") }
-        let all = d.rooms, found = all.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        let found = all.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
         guard let r = found.first else {
             throw Refusal("there is no closed room called \"\(name)\"; the rooms are \(all.map { $0.name.isEmpty ? "(no name)" : $0.name }.joined(separator: ", "))")
         }
@@ -172,16 +189,16 @@ enum ClaudeTools {
 
     // MARK: Changes
 
-    private static func addRoom(_ a: [String: Any], to d: inout Drawing, _ setup: Setup, from first: Point) throws {
+    private static func addRoom(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms, _ setup: Setup, from first: Point) throws {
         guard let name = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { throw Refusal("the room needs a name") }
-        if d.rooms.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { throw Refusal("there is already a room called that") }
+        if rooms(d).contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { throw Refusal("there is already a room called that") }
         let (w, h) = (try needed(a, "width"), try needed(a, "depth"))
         guard min(w, h) >= 12 else { throw Refusal("rooms have to be at least 1 ft each way") }
         let corner: Point
         if a["next_to"] is String {
             let align = ["start": 0.0, "center": 0.5, "end": 1.0][a["align"] as? String ?? "start"]
             guard let align else { throw Refusal("align has to be start, center or end") }
-            corner = try d.corner(beside: room(a["next_to"], in: d), side(a), align: align, shift: length(a, "shift", signed: true) ?? 0, width: w, depth: h)
+            corner = try d.corner(beside: room(a["next_to"], in: rooms(d)), side(a), align: align, shift: length(a, "shift", signed: true) ?? 0, width: w, depth: h)
         } else if let x = try length(a, "x", signed: true), let y = try length(a, "y", signed: true) {
             corner = Point(x, y)
         } else if d.shapes.isEmpty {
@@ -193,6 +210,32 @@ enum ClaudeTools {
         d.add([label(name, in: corner, corner + Point(w, h))])
     }
 
+    private static func addArea(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms) throws {
+        guard let name = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { throw Refusal("Nothing was changed. The area needs a name.") }
+        guard let style = ["floor": LineStyle.dashed, "landscape": .dotted][a["kind"] as? String ?? ""] else { throw Refusal("Nothing was changed. kind has to be floor or landscape.") }
+        let all = rooms(d)
+        if (all.map(\.name) + d.areas(beside: all).map(\.name)).contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) { throw Refusal("Nothing was changed. There is already a room or area called that.") }
+        var s: Shape
+        if let points = a["points"] as? [[String: Any]] {
+            guard points.count > 2 else { throw Refusal("Nothing was changed. An outline needs at least three points.") }
+            s = Shape(polygon: try points.map { Point(try place($0, "x"), try place($0, "y")) })
+        } else {
+            let (w, h) = (try needed(a, "width"), try needed(a, "depth")), p = Point(try place(a, "x"), try place(a, "y"))
+            s = Shape(a["round"] as? Bool == true ? .ellipse : .rectangle, p, p + Point(w, h))
+        }
+        s.style = style
+        guard s.isDrawable, min(s.width, s.depth) >= 12 else { throw Refusal("Nothing was changed. Areas have to be at least 1 ft each way.") }
+        // Under everything drawn before it.
+        d.shapes.insert(s, at: 0)
+        let half = Point(s.width, s.depth) * (s.kind == .polygon ? 0.3 : 0.5)
+        d.add([label(name, in: s.heart - half, s.heart + half)])
+    }
+
+    private static func place(_ a: [String: Any], _ key: String) throws -> Double {
+        guard let v = try length(a, key, signed: true) else { throw Refusal("Nothing was changed. \(key) is missing.") }
+        return v
+    }
+
     /// A room's name, in the middle, as large as fits up to a readable size.
     private static func label(_ name: String, in lo: Point, _ hi: Point) -> Shape {
         let m = Editor.measure(name, textSize: 100)
@@ -201,15 +244,15 @@ enum ClaudeTools {
         return Shape(text: name, at: (lo + hi - s) * 0.5, textSize: size, size: s)
     }
 
-    private static func addOpening(_ a: [String: Any], to d: inout Drawing) throws {
+    private static func addOpening(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms) throws {
         guard let kind = (a["type"] as? String).flatMap(Shape.Kind.init), kind == .door || kind == .window else { throw Refusal("type has to be door or window") }
-        let r = try room(a["room"], in: d), other = try (a["to"] as? String).map { try room($0, in: d) }
+        let all = rooms(d), r = try room(a["room"], in: all), other = try (a["to"] as? String).map { try room($0, in: all) }
         try d.addOpening(kind, in: r, side(a), to: other, near: length(a, "from_corner", signed: true), width: length(a, "width") ?? (kind == .door ? 32 : 36),
                          hingeAtEnd: a["hinge"] as? String == "end", opensOut: a["opens"] as? String == "out")
     }
 
-    private static func addStairs(_ a: [String: Any], to d: inout Drawing) throws {
-        let r = try room(a["room"], in: d)
+    private static func addStairs(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms) throws {
+        let r = try room(a["room"], in: rooms(d))
         guard let up = (a["up"] as? String).flatMap({ Side(rawValue: $0.lowercased()) }) else { throw Refusal("up has to be north, east, south or west") }
         var s = Shape.stairs(at: r.min, width: try length(a, "width") ?? 36, run: try length(a, "run"), rise: try length(a, "climb") ?? Shape.usualRise, up: up)
         let spare = Point(r.width - s.width, r.depth - s.depth)
@@ -226,15 +269,93 @@ enum ClaudeTools {
         d.add([s])
     }
 
-    private static func moveWall(_ a: [String: Any], in d: inout Drawing) throws {
-        let r = try room(a["room"], in: d), s = try side(a)
+    private static func addRoof(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms, above: [Drawing]) throws {
+        let names = ["a-frame": RoofStyle.aFrame, "gable": .gable, "hip": .hip, "shed": .shed, "flat": .flat]
+        guard let style = names[(a["shape"] as? String ?? "").lowercased()] else { throw Refusal("shape has to be a-frame, gable, hip, shed or flat.") }
+        var new: [Shape]
+        if let over = a["rooms"] as? [String], !over.isEmpty {
+            // One roof over the outside of these rooms.
+            let all = rooms(d)
+            var c: [Point] = []
+            for r in try over.map({ try room($0, in: all) }) { c += [r.outside.min, r.outside.max] }
+            new = [.roof(style, Point(c.map(\.x).min()!, c.map(\.y).min()!), Point(c.map(\.x).max()!, c.map(\.y).max()!))]
+        } else {
+            new = d.roofs(under: style == .aFrame ? nil : above.first)
+            if new.isEmpty { throw Refusal(d.shapes.contains { $0.kind == .wall } ? "Nothing was changed. This floor has no part without rooms above it. Put the roof on the top floor." : "Nothing was changed. This floor has no walls to put a roof on.") }
+        }
+        if style == .aFrame, new.count > 1 { throw Refusal("Nothing was changed. One A-frame can't cover a house with wings. Give the rooms it goes over.") }
+        let there = d.shapes.filter { $0.kind == .roof }
+        if new.contains(where: { r in there.contains { $0.contains(r.center, slop: 0) || r.contains($0.center, slop: 0) } }) {
+            throw Refusal("Nothing was changed. There is already a roof there; remove it first.")
+        }
+        if style != .aFrame, above.contains(where: { f in f.rooms.contains { room in new.contains { $0.contains(room.center, slop: 0) } } }) {
+            throw Refusal("Nothing was changed. There are rooms above there, and only an A-frame goes over them. Put the roof on the top floor, or give the rooms of a lower wing.")
+        }
+        for i in new.indices { new[i].setRoof(style) }
+        if let ridge = a["ridge"] as? String {
+            guard ridge == "east-west" || ridge == "north-south" else { throw Refusal("ridge has to be east-west or north-south.") }
+            guard style != .shed, style != .flat else { throw Refusal("A \(style.rawValue) roof has no ridge." + (style == .shed ? " Use climbs." : "")) }
+            guard new.count == 1 else { throw Refusal("Nothing was changed. This house has wings, so its roof is \(new.count) pieces whose ridges follow from the plan. Leave ridge out, or add them one at a time with rooms.") }
+            new[0].up = ridge == "east-west" ? .north : .east
+        }
+        if let said = a["climbs"] {
+            guard let up = (said as? String).flatMap({ Side(rawValue: $0.lowercased()) }) else { throw Refusal("climbs has to be north, east, south or west.") }
+            guard style == .shed else { throw Refusal("Only a shed roof climbs one way.") }
+            for i in new.indices { new[i].up = up }
+        }
+        if let said = a["slope"], style != .flat {
+            guard let v = (said as? String).flatMap({ text in text.contains { "/:°d".contains($0) } ? UnitSystem.imperial.parseSlope(text, degrees: true) : nil }), style.pitches.contains(v) else {
+                throw Refusal("slope \"\(said)\" isn't one Quadrille can use; try \"6/12\" or \"60 degrees\"" + (style == .aFrame ? ", at least 30 degrees for an A-frame." : "."))
+            }
+            for i in new.indices { new[i].pitch = v }
+        }
+        if let v = try length(a, "overhang", signed: true) {
+            guard (0...120).contains(v) else { throw Refusal("overhang has to be from 0 to 10 ft.") }
+            for i in new.indices { new[i].overhang = v }
+        }
+        d.add(new)
+    }
+
+    private static func setLoft(_ a: [String: Any], in d: inout Drawing, house: [Drawing], floor i: Int, _ setup: Setup) throws {
+        let whole = Solids.lofts(house, floor: i)
+        guard whole.count == 1, var s = whole.first else { throw Refusal("Nothing was changed. This floor isn't inside an A-frame standing on a floor below it.") }
+        let there = d.shapes.first { $0.kind == .loft && $0.host == s.host }
+        try keepSettled([there].compactMap { $0 }, a)
+        if there?.locked == true { throw Refusal("Nothing was changed. The person locked that floor.") }
+        if let there { (s.id, s.settled, s.labeled, s.group) = (there.id, there.settled, there.labeled, there.group) }
+        // An old railing would be left hanging at the old edge.
+        let rails = there.map { t in d.railings(of: t, end: 0).union(d.railings(of: t, end: 1)) } ?? []
+        try keepSettled(d.shapes.filter { rails.contains($0.id) }, a)
+        if d.shapes.contains(where: { rails.contains($0.id) && $0.locked }) { throw Refusal("Nothing was changed. The person locked the railing.") }
+        d.delete(rails)
+        d.shapes.removeAll { $0.id == s.id }
+        d.shapes.insert(s, at: 0)
+        guard let depth = try length(a, "depth") else {
+            if a["against"] != nil || a["railing"] as? Bool == true { throw Refusal("Nothing was changed. Give a depth too, or the floor goes from end to end.") }
+            return
+        }
+        guard depth >= 24, depth <= s.loftLength + 0.01 else { throw Refusal("Nothing was changed. depth has to be from 2 ft to \(UnitSystem.imperial.format(s.loftLength)), the whole length.") }
+        guard let against = (a["against"] as? String).flatMap({ Side(rawValue: $0.lowercased()) }) else { throw Refusal("Nothing was changed. against has to say which end wall the loft starts from: north, east, south or west.") }
+        let ends = s.handles, out = (ends[1] - ends[0]) * (1 / s.loftLength), way = out.dot(against.out)
+        guard abs(way) > 0.7 else { throw Refusal("Nothing was changed. The ridge runs the other way, so the loft starts from \(abs(out.x) > 0.7 ? "east or west" : "north or south").") }
+        let fixed = way > 0 ? 1 : 0
+        d.moveCorner(1 - fixed, of: s.id, to: ends[fixed] + out * (way > 0 ? -depth : depth))
+        guard a["railing"] as? Bool == true, depth < s.loftLength - 1, let now = d[s.id] else { return }
+        let e = now.loftEnds[1 - fixed], back = out * ((way > 0 ? 1 : -1) * setup.wallThickness / 2)
+        var rail = Shape(.wall, e.0 + back, e.1 + back)
+        (rail.thickness, rail.height) = (setup.wallThickness, 36)
+        d.add([rail])
+    }
+
+    private static func moveWall(_ a: [String: Any], in d: inout Drawing, _ rooms: Rooms) throws {
+        let r = try room(a["room"], in: rooms(d)), s = try side(a)
         guard let by = try length(a, "by", signed: true), by != 0 else { throw Refusal("by is missing") }
         let before = d
         try d.moveWall(s, of: r, by: by)
         try keepSettled(before.shapes.filter { $0.kind == .wall && $0.settled && d[$0.id] != $0 }, a)
     }
 
-    private static func remove(_ a: [String: Any], from d: inout Drawing) throws {
+    private static func remove(_ a: [String: Any], from d: inout Drawing, _ rooms: Rooms) throws {
         let ids = a["ids"] as? [String] ?? [], names = a["rooms"] as? [String] ?? []
         guard !ids.isEmpty || !names.isEmpty else { throw Refusal("Give ids or rooms to remove.") }
         var gone: [Shape] = []
@@ -243,9 +364,12 @@ enum ClaudeTools {
             guard match.count == 1 else { throw Refusal("Nothing was removed. There is no single thing with the id \(id).") }
             gone += match
         }
-        let all = d.rooms
+        let all = rooms(d)
+        // An area's name goes with it, or it would name the room around it.
+        let named = Set(d.areas(beside: all).filter { area in gone.contains { $0.id == area.shape.id } }.flatMap(\.words))
+        gone += d.shapes.filter { named.contains($0.id) }
         for name in names {
-            let r = try room(name, in: d)
+            let r = try room(name, in: all)
             gone += d.shapes.filter { ($0.kind == .text || $0.kind == .stairs) && r.contains($0.center) }
             // Walls another room also needs stay.
             let own = Side.allCases.flatMap { s in d.face(s, of: r).map { d.walls(s, at: $0.at, from: $0.from, to: $0.to) } ?? [] }
@@ -287,11 +411,11 @@ enum ClaudeTools {
     }
 
     /// Where the sun is, and what it reaches, in words: walls can hide a room in the picture.
-    private static func sun(_ l: Daylight, on floors: [Floor], over below: Drawing?) -> String {
+    private static func sun(_ l: Daylight, on floors: [Floor], only: Int?) -> String {
         let names = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
         var out = ["\n\nReal sun, \(l.season.rawValue), \(l.time.rawValue), at latitude \(Int(abs(l.latitude).rounded()))° \(l.latitude < 0 ? "S" : "N"): \(Int(l.height.rounded()))° up, from true \(names[Int((l.bearing / 45).rounded()) % 8]). \(trueNorth(l.north))"]
-        out.append("Share of each room's floor in direct sun, with doors open and a ceiling over every room; trees, eaves and neighbors are not counted:")
-        for (f, rooms) in zip(floors, Solids.sunOnFloors(floors.map(\.drawing), over: below, light: l)) {
+        out.append("Share of each room's floor in direct sun, with doors open and a ceiling over every room; trees and neighbors are not counted\(floors.contains { $0.drawing.shapes.contains { $0.kind == .roof } } ? ", but the roof and its eaves are" : ""):")
+        for (f, rooms) in zip(only.map { [floors[$0]] } ?? floors, Solids.sunOnFloors(floors.map(\.drawing), only: only, light: l)) {
             for r in rooms { out.append("- \(f.name), \(r.room.name.isEmpty ? "unnamed room" : r.room.name): \(r.share == 0 ? "none" : r.share < 0.01 ? "under 1%" : "\(Int((r.share * 100).rounded()))%")") }
         }
         return out.joined(separator: "\n")
@@ -303,7 +427,7 @@ enum ClaudeTools {
     }
 
     static func describe(_ editor: Editor, floor i: Int, called name: String) -> String {
-        let d = editor.floors[i].drawing, u = editor.units, rooms = d.rooms, settled = { (s: Shape) in (s.settled ? ", settled" : ", pencil") + (s.locked ? ", locked" : "") }
+        let d = editor.floors[i].drawing, u = editor.units, house = editor.floors.map(\.drawing), rooms = Solids.rooms(house, floor: i), settled = { (s: Shape) in (s.settled ? ", settled" : ", pencil") + (s.locked ? ", locked" : "") }
         func size(_ v: Double) -> String { u.format(v) }
         func place(_ v: Double) -> String { abs(v) < 0.03 ? "0" : (v < 0 ? "-" : "") + u.format(abs(v)) }
         func at(_ p: Point) -> String { "(\(place(p.x)), \(place(p.y)))" }
@@ -327,15 +451,23 @@ enum ClaudeTools {
         }
         out.append("\nRooms, by clear inside size (east-west x north-south):" + (rooms.isEmpty ? " none" : ""))
         for r in rooms {
-            let area = u == .metric ? String(format: "%.1f sq m", r.area / 1550.0031) : String(format: "%.0f sq ft", r.area / 144)
-            out.append("- \(called(r)): \(size(r.width)) x \(size(r.depth)), \(area), northwest inside corner \(at(r.min))"
+            out.append("- \(called(r)): \(size(r.width)) x \(size(r.depth)), \(u.formatArea(r.area)), northwest inside corner \(at(r.min))"
                 + (r.isBox ? "" : ", not a plain rectangle, so the sizes are its widest") + (reached.contains(called(r)) ? "" : ", NO DOOR"))
         }
         out.append("\nWalls, by center line:" + (walls.isEmpty ? " none" : ""))
         out += walls.map { "- wall \(short($0)): \(at($0.a)) to \(at($0.b)), \(size($0.thickness)) thick" + settled($0) }
         out.append("\nDoors and windows:" + (openings.isEmpty ? " none" : ""))
         out += openingLines
-        let rest = d.shapes.filter { $0.kind != .wall && !$0.isOpening }
+        for h in Solids.headroom(house, floor: i, clear: Renderer.standing(u)) {
+            out.append("\n\(h.isFoot ? "An A-frame's slope meets this floor" : "An A-frame's ceiling is \(size(Renderer.standing(u))) high") along the line from \(at(h.a)) to \(at(h.b))\(h.isFoot ? "" : ", and lower outside it").")
+        }
+        let areas = d.areas(beside: rooms)
+        if !areas.isEmpty { out.append("\nAreas, marked by a dashed outline for floor or a dotted one for landscape:") }
+        for (s, name, _) in areas {
+            let turned = abs(s.rotation) > 0.001 ? ", turned \(Int((s.rotation * 180 / .pi).rounded())) degrees" : ""
+            out.append("- \(name.isEmpty ? "unnamed area" : name) \(short(s)): \(s.style == .dashed ? "floor" : "landscape"), \(size(s.width)) x \(size(s.depth)), \(u.formatArea(s.size)), centered at \(at(s.center)), in \(beyond(s.heart))" + turned + settled(s))
+        }
+        let rest = d.shapes.filter { $0.kind != .wall && !$0.isOpening && !$0.isArea }
         if !rest.isEmpty { out.append("\nEverything else:") }
         for s in rest {
             let what = s.kind == .text ? "words \(short(s)) \"\(s.text)\"" : "\(s.style == .solid ? "" : s.style.rawValue + " ")\(s.kind.rawValue) \(short(s))"
@@ -350,11 +482,24 @@ enum ClaudeTools {
                 if s.tread < Shape.shortestTread - 0.01 { line += " (TOO STEEP: needs \(size(Double(s.risers - 1) * Shape.shortestTread)) of length)" }
                 if i + 1 < editor.floors.count, way.length > 0 {
                     let landing = top + way * (12 / way.length)
-                    let room = editor.floors[i + 1].drawing.rooms.first { $0.contains(landing) }.map(called)
+                    let room = Solids.rooms(house, floor: i + 1).first { $0.contains(landing) }.map(called)
                     line += "; steps off into \(room ?? "NO ROOM") on \(editor.floors[i + 1].name)"
                 }
                 out.append(line + settled(s))
-            case .text: out.append("- \(what): centered at \(at(s.center)), in \(beyond(s.center))")
+            case .loft:
+                let open = zip(s.handles, Solids.openEnds(house, floor: i, of: s)).filter(\.1).map { at($0.0) }
+                out.append("- floor inside the A-frame \(short(s)): \(size(s.width)) x \(size(s.depth)) centered at \(at(s.center))" + (open.isEmpty ? ", from end to end" : ", open to below past the edge at \(open.joined(separator: " and "))") + settled(s))
+            case .roof:
+                let slope = s.roof == .flat ? "" : ", slope \(u.formatSlope(s.pitch, degrees: s.roof == .aFrame || u == .metric))"
+                let square = abs(remainder(s.rotation, .pi / 2)) < 0.001
+                let toward = s.up.out.rotated(by: s.rotation), level = abs(toward.y) > abs(toward.x)
+                let way = s.roof == .flat || !square ? "" : s.roof == .shed ? ", climbs toward the \(level ? (toward.y < 0 ? "north" : "south") : (toward.x > 0 ? "east" : "west"))" : ", ridge runs \(level ? "east-west" : "north-south")"
+                let peak = s.roof == .flat ? "" : ", rises \(size(s.roofRise)) inside, from \(s.roof == .aFrame ? "this floor" : "the top of the walls")"
+                let turned = abs(s.rotation) > 0.001 ? ", turned \(Int((s.rotation * 180 / .pi).rounded())) degrees" : ""
+                out.append("- roof \(short(s)): \(s.roof.name), over \(size(s.width)) x \(size(s.depth)) centered at \(at(s.center))" + turned + slope + way + peak + ", overhang \(s.overhang == 0 ? "0" : size(s.overhang))" + settled(s))
+            case .text:
+                let area = areas.first { $0.words.contains(s.id) }.map { $0.name.isEmpty ? "an area" : "the area \($0.name)" }
+                out.append("- \(what): centered at \(at(s.center)), in \(area ?? beyond(s.center))")
             default:
                 let turned = abs(s.rotation) > 0.001 ? ", turned \(Int((s.rotation * 180 / .pi).rounded())) degrees" : ""
                 out.append("- \(what): \(size(s.width)) x \(size(s.depth)), centered at \(at(s.center)), in \(beyond(s.center))" + turned + settled(s))
@@ -362,8 +507,9 @@ enum ClaudeTools {
         }
         if editor.floors.count > 1 { out.append("\nOther floors, top first, on the same x and y. Read one with its name for more:") }
         for (j, f) in editor.floors.enumerated().reversed() where j != i {
-            let rooms = f.drawing.rooms.map { "\(called($0)) \(size($0.width)) x \(size($0.depth)) at \(at($0.min))" }
-            out.append("- \(f.name), \(j > i ? "above" : "below"): " + (rooms.isEmpty ? "no rooms" : rooms.joined(separator: "; ")))
+            let rooms = Solids.rooms(house, floor: j).map { "\(called($0)) \(size($0.width)) x \(size($0.depth)) at \(at($0.min))" }
+            let areas = f.drawing.areas(beside: Solids.rooms(house, floor: j)).map { $0.name.isEmpty ? "unnamed" : $0.name }
+            out.append("- \(f.name), \(j > i ? "above" : "below"): " + (rooms.isEmpty ? "no rooms" : rooms.joined(separator: "; ")) + (f.drawing.shapes.contains { $0.kind == .roof } ? "; has a roof" : "") + (areas.isEmpty ? "" : "; areas: " + areas.joined(separator: ", ")))
         }
         return out.joined(separator: "\n")
     }

@@ -4,7 +4,8 @@ import SketchCore
 /// The 3/4 view, shaded the way a pencil does it: more strokes, crossing, for less light.
 extension Renderer {
     /// Paints faces already sorted back to front. `origin` is in projected units.
-    func draw(_ faces: [Face]) {
+    func draw(_ scene: Solids.Scene) {
+        let faces = scene.faces
         // The spacing is a real size, so it skews and shrinks with the walls. It halves or doubles to stay readable on screen.
         let gap = 7 / exp2(log2(7 * zoom / 5).rounded(.down)), drawn = setup.look != .clean
         let shade = NSColor.black, graphite = NSColor(white: 0.12, alpha: 1)
@@ -29,7 +30,7 @@ extension Renderer {
             for f in level { surface.append(polygon(f.outline.map(toScreen))) }
             // Out of the sun, the left wall is a little lighter than the right, so the corner reads even when both are dark.
             let dark = f.isLevelGround ? 0.82 : f.facesLeft ? 0.81 : 0.74
-            let color = f.isGround ? ink.withAlphaComponent(0.13) : NSColor(white: f.sunlight > 0 ? 0.88 + 0.12 * f.sunlight : dark, alpha: 1)
+            let color = f.isGround ? ink.withAlphaComponent(0.13) : NSColor(white: f.sunlight > 0 ? (f.isSlope ? 0.84 + 0.14 * f.sunlight : 0.88 + 0.12 * f.sunlight) : dark, alpha: 1)
             color.setFill()
             surface.fill()
             if !f.isGround {
@@ -43,7 +44,10 @@ extension Renderer {
             surface.addClip()
             // The two walls in view are skewed opposite ways, so the crossing strokes lean to suit.
             let slant = 0.95, cross = f.facesLeft ? -1.15 : -0.75
-            if f.sunlight <= 0 {
+            if f.isSlope, f.sunlight > 0 {
+                // Down the slope, the way rain runs, and closer together on the darker side.
+                hatch(level, 1.5, gap * (f.sunlight > 0.75 ? 3 : 1.5), 0.3)
+            } else if f.sunlight <= 0 {
                 hatch(level, slant, gap, 0.42)
                 if !f.facesLeft { hatch(level, cross, gap * 1.5, 0.32) }
             } else if !f.isLevelGround {
@@ -67,11 +71,11 @@ extension Renderer {
             // Fill everything in one plane before outlining any of it, so joined walls don't nick each other's lines.
             var end = i + 1
             while end < faces.count, faces[end].isLevel(with: faces[i]) { end += 1 }
-            paint(faces[i..<end].filter { !$0.isGlass })
+            paint(faces[i..<end].filter { !$0.isGlass && !$0.isInk })
             NSColor.systemTeal.withAlphaComponent(0.3).setFill()
             for f in faces[i..<end] where f.isGlass { polygon(f.outline.map(toScreen)).fill() }
             let edges = NSBezierPath()
-            for f in faces[i..<end] {
+            for f in faces[i..<end] where !f.isInk {
                 let p = f.outline.map(toScreen)
                 for k in p.indices where f.edges[k] {
                     edges.move(to: p[k])
@@ -82,15 +86,52 @@ extension Renderer {
             edges.lineCapStyle = .round
             graphite.setStroke()
             edges.stroke()
+            let onGround = faces[i..<end].contains(where: \.isGround)
+            for f in faces[i..<end] where f.isInk {
+                drawMark(f, onGround ? ink : graphite)
+                drawName(f, onGround ? ink : graphite)
+            }
             i = end
         }
     }
 
-    /// A renderer framing `faces` in `size`.
-    static func framing(_ faces: [Face], size: CGSize, margin: Double, setup: Setup) -> Renderer? {
-        let p = faces.flatMap(\.outline)
-        guard let x0 = p.map(\.x).min(), let x1 = p.map(\.x).max(), let y0 = p.map(\.y).min(), let y1 = p.map(\.y).max() else { return nil }
-        let zoom = min(max(size.width - 2 * margin, 50) / max(x1 - x0, 0.01), max(size.height - 2 * margin, 50) / max(y1 - y0, 0.01))
-        return Renderer(zoom: zoom, origin: Point((x0 + x1) / 2 - size.width / 2 / zoom, (y0 + y1) / 2 - size.height / 2 / zoom), size: size, setup: setup)
+    /// The broken outline of an area. Dashes count from where the whole outline starts, so they run on across pieces.
+    private func drawMark(_ f: Face, _ color: NSColor) {
+        guard let mark = f.mark, let dash = Self.dash(mark.style) else { return }
+        let loop = mark.loop.map { toScreen(Face.project($0)) }, p = f.outline.map(toScreen), width = mark.style == .dotted ? 2.4 : 1.4
+        var before = [0.0]
+        for i in loop.indices { let d = loop[(i + 1) % loop.count] - loop[i]; before.append(before[i] + hypot(d.x, d.y)) }
+        color.setStroke()
+        for k in p.indices where f.edges[k] {
+            let (a, b) = (p[k], p[(k + 1) % p.count]), mid = Point((a.x + b.x) / 2, (a.y + b.y) / 2)
+            func away(_ i: Int) -> Double { let (q, r) = (loop[i], loop[(i + 1) % loop.count]); return mid.distance(toSegment: Point(q.x, q.y), Point(r.x, r.y)) }
+            let side = loop.indices.min { away($0) < away($1) }!
+            func along(_ q: CGPoint) -> Double { let d = q - loop[side]; return before[side] + hypot(d.x, d.y) }
+            let (first, last) = along(a) < along(b) ? (a, b) : (b, a), path = NSBezierPath()
+            path.move(to: first)
+            path.line(to: last)
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            path.setLineDash(dash, count: 2, phase: along(first))
+            path.stroke()
+        }
+    }
+
+    /// Words lying on a floor, as much of them as is on this piece.
+    private func drawName(_ f: Face, _ color: NSColor) {
+        guard let n = f.name, let g = NSGraphicsContext.current?.cgContext, n.textSize * zoom > 1 else { return }
+        let o = toScreen(Face.project(n.corner)), u = Face.project(n.right), v = Face.project(n.down)
+        g.saveGState()
+        defer { g.restoreGState() }
+        polygon(f.outline.map(toScreen)).addClip()
+        g.concatenate(CGAffineTransform(a: u.x, b: u.y, c: v.x, d: v.y, tx: o.x, ty: o.y))
+        NSAttributedString(string: n.text, attributes: [.font: Editor.font(n.textSize * zoom), .foregroundColor: color]).draw(at: .zero)
+    }
+
+    /// A renderer fitting a frame in `size`.
+    static func framing(_ f: Solids.Frame, size: CGSize, margin: Double, setup: Setup) -> Renderer? {
+        guard f.half.x > 0, f.half.y > 0 else { return nil }
+        let zoom = min(max(size.width - 2 * margin, 50) / (2 * f.half.x), max(size.height - 2 * margin, 50) / (2 * f.half.y))
+        return Renderer(zoom: zoom, origin: Point(f.center.x - size.width / 2 / zoom, f.center.y - size.height / 2 / zoom), size: size, setup: setup)
     }
 }

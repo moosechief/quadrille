@@ -35,6 +35,11 @@ struct Renderer {
             }
             stroke(s, color(s), 1.5)
         }
+        for s in d.shapes where s.kind == .loft {
+            color(s).withAlphaComponent(active.contains(s.id) ? 0.1 : 0.05).setFill()
+            outline(s).fill()
+            stroke(s, color(s), 1.5)
+        }
         for s in d.shapes where s.kind == .stairs { drawStairs(s, color(s)) }
         for s in d.shapes where s.kind == .line {
             stroke(s, color(s), 2)
@@ -67,6 +72,7 @@ struct Renderer {
         }
         for (s, _) in walls where isRough(s) { sketch(s, in: d, color(s)) }
         for s in d.shapes where s.isOpening { drawOpening(s, color(s)) }
+        for s in d.shapes where s.kind == .roof && s.isDrawable { drawRoof(s, in: d, whole: active.contains(s.id), color(s)) }
         for s in d.shapes where s.kind == .text { drawText(s, color(s)) }
     }
 
@@ -105,7 +111,7 @@ struct Renderer {
         let small = switch s.kind {
         case .wall, .door, .window: s.thickness * zoom / 9
         case .line, .text: s.length * zoom / 40
-        case .rectangle, .ellipse, .polygon, .stairs: min(abs(s.width), abs(s.depth)) * zoom / 25
+        case .rectangle, .ellipse, .polygon, .stairs, .roof, .loft: min(abs(s.width), abs(s.depth)) * zoom / 25
         }
         return min(1.5, max(0.5, small))
     }
@@ -295,6 +301,38 @@ struct Renderer {
         arrowhead(s, at: toScreen(top), from: toScreen(foot), pass: 90, 1.5)
     }
 
+    /// Dashed eaves, with solid lines for ridges and hips, so the rooms stay readable.
+    private func drawRoof(_ s: Shape, in d: Drawing, whole: Bool, _ color: NSColor) {
+        let lines = d.roofLines(s, whole: whole)
+        color.setStroke()
+        for (i, l) in (lines.eaves + lines.ridges).enumerated() {
+            let ends = [toScreen(l.0), toScreen(l.1)], dashed = i < lines.eaves.count
+            var r = Rough(s.id, pass: UInt64(10 + i))
+            let path = isRough(s) ? r.pencil(from: ends[0], to: ends[1], loose: looseness(s), passes: 1) : polygon(ends, closed: false)
+            path.lineWidth = 1.5
+            path.lineCapStyle = .round
+            if dashed { path.setLineDash(Self.dash(.dashed)!, count: 2, phase: 0) }
+            path.stroke()
+        }
+    }
+
+    /// Room to stand: 5 feet, or 1.5 m.
+    static func standing(_ units: UnitSystem) -> Double { units == .metric ? 1500 / 25.4 : 60 }
+
+    func drawHeadroom(_ lines: [Headroom]) {
+        for l in lines {
+            let (p, q) = (toScreen(l.a), toScreen(l.b)), path = polygon([p, q], closed: false), long = hypot(q.x - p.x, q.y - p.y)
+            ink.withAlphaComponent(0.55).setStroke()
+            path.lineWidth = 1
+            if !l.isFoot { path.setLineDash([3, 4], count: 2, phase: 0) }
+            path.stroke()
+            guard !l.isFoot, long > 200 else { continue }
+            // Toward one end, clear of the sizes in the middle.
+            label("\(units.format(Self.standing(units))) headroom", at: CGPoint(x: p.x + (q.x - p.x) * 0.2, y: p.y + (q.y - p.y) * 0.2), beside: false, typing: false,
+                  color: ink.withAlphaComponent(0.6), angle: atan2(q.y - p.y, q.x - p.x) + 1e-9)
+        }
+    }
+
     func drawOpening(_ s: Shape, _ color: NSColor) {
         guard s.length > 0 else { return }
         let u = (s.b - s.a) * (1 / s.length), n = Point(-u.y, u.x), half = s.thickness / 2, rough = isRough(s)
@@ -399,8 +437,8 @@ struct Renderer {
     /// Dimension lines for shapes marked to show their sizes, or for all of them.
     func drawDimensions(_ d: Drawing, except: UUID? = nil) {
         guard let (lo, hi) = d.extent else { return }
-        // The little lines that make up a circuit part aren't worth measuring.
-        func worth(_ s: Shape) -> Bool { setup.showSizes && !(setup.project == .circuit && s.group != nil) }
+        // The little lines that make up a circuit part aren't worth measuring, and a roof is as big as its house.
+        func worth(_ s: Shape) -> Bool { setup.showSizes && s.kind != .roof && s.kind != .loft && !(setup.project == .circuit && s.group != nil) }
         for s in d.shapes where (s.labeled || worth(s)) && s.id != except {
             drawSizes(s, in: d, color: ink, middle: (lo + hi) * 0.5)
         }
@@ -445,7 +483,7 @@ struct Renderer {
         case .text: break
         case .wall, .line: side(s.a, s.b, text(.length, s.length), gap: past)
         case .door, .window: side(s.a, s.b, text(.width, s.span), gap: middle == nil ? past : -past)
-        case .rectangle, .ellipse, .stairs:
+        case .rectangle, .ellipse, .stairs, .roof, .loft:
             let c = s.corners
             side(c[0], c[1], text(.width, s.width), gap: 18, inside: s.center)
             side(c[1], c[2], text(.depth, s.depth), gap: middle == nil ? 14 : 18, inside: s.center)

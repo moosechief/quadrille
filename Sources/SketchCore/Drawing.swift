@@ -9,10 +9,23 @@ public struct Drawing: Codable, Equatable {
 
     public subscript(id: UUID) -> Shape? { shapes.first { $0.id == id } }
 
-    public func hit(_ p: Point, slop: Double) -> Shape? {
+    /// With `areas`, broken outlines are areas, which lie under everything else.
+    public func hit(_ p: Point, slop: Double, areas: Bool = false) -> Shape? {
         shapes.last { $0.isOpening && $0.contains(p, slop: slop) }
             ?? shapes.last { $0.isLinear && $0.contains(p, slop: slop) }
-            ?? shapes.last { $0.contains(p, slop: slop) }
+            ?? shapes.last { $0.kind != .roof && $0.kind != .loft && !(areas && $0.isArea) && $0.contains(p, slop: slop) }
+            // Only the lines of a roof, or nothing under it could be reached.
+            ?? shapes.last { s in
+                guard s.kind == .roof, s.isDrawable else { return false }
+                let l = roofLines(s)
+                return (l.eaves + l.ridges).contains { p.distance(toSegment: $0.0, $0.1) <= 2 * slop }
+            }
+            ?? (!areas ? nil : shapes.last { s in
+                guard s.isArea else { return false }
+                let l = s.loop
+                return zip(l, l.dropFirst() + l.prefix(1)).contains { p.distance(toSegment: $0, $1) <= slop }
+            } ?? area(at: p))
+            ?? shapes.last { $0.kind == .loft && $0.contains(p, slop: slop) }
     }
 
     /// Adds the rest of any group that is partly in `ids`.
@@ -43,6 +56,7 @@ public struct Drawing: Codable, Equatable {
             shapes[i].b = w.a + u * (shapes[i].along + half)
             shapes[i].thickness = w.thickness
         }
+        if shapes.contains(where: { $0.kind == .roof }) { followWalls(from: before) }
     }
 
     public mutating func add(_ new: [Shape]) {
@@ -140,8 +154,10 @@ public struct Drawing: Codable, Equatable {
     /// real-world sizes, not sketched ones, so they stay as they are.
     public mutating func rescale(by factor: Double, around anchor: Point) {
         guard factor > 0, factor.isFinite else { return }
+        let before = self
         for i in shapes.indices { shapes[i].scale(factor, around: anchor) }
         tidy(from: self, keepLocked: false)
+        followWalls(from: before, scaled: factor)
     }
 
     // MARK: Moving
@@ -182,6 +198,7 @@ public struct Drawing: Codable, Equatable {
             if b { shapes[i].b = shapes[i].b + delta }
         }
         for i in shapes.indices where ids.contains(shapes[i].id) {
+            if shapes[i].kind == .loft { continue }  // it goes where its A-frame goes
             if !shapes[i].isOpening {
                 shapes[i].translate(delta)
             } else if let h = shapes[i].host, !ids.contains(h), let w = before[h], w.length > 0 {
@@ -207,6 +224,15 @@ public struct Drawing: Codable, Equatable {
                 if shapes[j].a.isNear(old) { shapes[j].a = p }
                 if shapes[j].b.isNear(old) { shapes[j].b = p }
             }
+        } else if s.kind == .loft {
+            // One end moves along the ridge.
+            let ends = s.handles, u = (ends[1] - ends[0]) * (1 / s.loftLength), fixed = ends[1 - index], way = index == 0 ? -1.0 : 1
+            let long = Swift.max(12, (p - fixed).dot(u) * way), c = fixed + u * (way * long / 2)
+            let half = s.ridgeIsLevel ? Point(long / 2, s.depth / 2) : Point(s.width / 2, long / 2)
+            (shapes[i].a, shapes[i].b) = (c - half, c + half)
+            // A railing goes along.
+            let rails = before.railings(of: s, end: index), by = shapes[i].handles[index] - ends[index]
+            for j in shapes.indices where rails.contains(shapes[j].id) { shapes[j].translate(by) }
         } else {
             shapes[i].moveCorner(index, to: p)
         }
@@ -215,7 +241,7 @@ public struct Drawing: Codable, Equatable {
 
     public mutating func rotate(_ ids: Set<UUID>, by angle: Double, around c: Point) {
         let before = self
-        for i in shapes.indices where ids.contains(shapes[i].id) && !shapes[i].isOpening { shapes[i].rotate(by: angle, around: c) }
+        for i in shapes.indices where ids.contains(shapes[i].id) && !shapes[i].isOpening && shapes[i].kind != .loft { shapes[i].rotate(by: angle, around: c) }
         tidy(from: before)
     }
 
@@ -274,6 +300,7 @@ public struct Drawing: Codable, Equatable {
     public var extent: (min: Point, max: Point)? {
         let c = shapes.flatMap { s -> [Point] in
             if s.kind == .wall { return outline(of: s) }
+            if s.kind == .roof, s.isDrawable { return s.eaves }
             guard s.kind == .door, s.length > 0 else { return s.corners }
             let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (s.swing & 2 == 0 ? 1 : -1)
             return [s.a, s.b, s.a + n, s.b + n]

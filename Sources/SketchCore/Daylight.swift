@@ -41,10 +41,10 @@ public struct Daylight: Equatable {
 }
 
 extension Solids {
-    /// How much of each room's floor is in direct sun, from 0 to 1, counting doors as open. One list for each floor given.
-    public static func sunOnFloors(_ floors: [Drawing], over below: Drawing? = nil, light: Daylight) -> [[(room: Room, share: Double)]] {
-        let s = standing(floors, over: below, corner: 0, light: light), n = 30
-        return zip(floors, s.bases).map { d, base in
+    /// How much of each room's floor is in direct sun, from 0 to 1, counting doors as open. One list for each floor shown.
+    public static func sunOnFloors(_ house: [Drawing], only: Int? = nil, light: Daylight) -> [[(room: Room, share: Double)]] {
+        let s = standing(house, only: only, corner: 0, light: light), n = 30
+        return zip(s.closed, s.bases).map { d, base in
             d.rooms.map { r in
                 var (all, lit) = (0, 0)
                 for i in 0..<n {
@@ -52,7 +52,7 @@ extension Solids {
                         let p = Point(r.min.x + r.width * (Double(i) + 0.5) / Double(n), r.min.y + r.depth * (Double(j) + 0.5) / Double(n))
                         guard r.contains(p) else { continue }
                         all += 1
-                        if !s.blocks.contains(where: { $0.stops(Point3(p, base + 0.02), toward: s.sun) }) { lit += 1 }
+                        if !(s.blocks + s.roofBlocks).contains(where: { $0.stops(Point3(p, base + 0.02), toward: s.sun) }) { lit += 1 }
                     }
                 }
                 return (r, all > 0 ? Double(lit) / Double(all) : 0)
@@ -70,6 +70,10 @@ extension Block {
             let side = (loop[(i + 1) % loop.count] - loop[i]) * way
             let start = side.cross(Point(p.x, p.y) - loop[i]), slope = side.cross(Point(sun.x, sun.y))
             if abs(slope) < 1e-12 { if start < 0 { return false } } else if slope > 0 { near = max(near, -start / slope) } else { far = min(far, -start / slope) }
+        }
+        for h in cuts {
+            let start = h(p), slope = h.n.dot(sun)
+            if abs(slope) < 1e-12 { if start > 0 { return false } } else if slope > 0 { far = min(far, -start / slope) } else { near = max(near, -start / slope) }
         }
         return far > near
     }

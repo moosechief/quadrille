@@ -361,7 +361,7 @@ final class CoreTests {
         #expect(abs(top(0, both) - 153 * 209) < 0.1)
         // The stairs climb 9 feet, so that is where the next floor is, less the opening.
         #expect(abs(top(108, both) - (153 * 209 - 36 * 130)) < 0.1)
-        #expect(abs(top(0, Solids.picture(of: [up], over: d, corner: 0)) - (153 * 209 - 36 * 130)) < 0.1)
+        #expect(abs(top(0, Solids.picture(of: [d, up], only: 1, corner: 0)) - (153 * 209 - 36 * 130)) < 0.1)
         #expect(Solids.picture(of: [Drawing()], corner: 0).isEmpty)
     }
 

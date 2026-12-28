@@ -40,6 +40,7 @@ struct ContentView: View {
         case .resistor, .capacitor, .diode, .battery, .toggle, .ground: return "Click to place a \(name). Drag to choose which way it points."
         case .wall, .line: return "Drag to draw a \(editor.tool.rawValue). Then type its size, like \(example), and press Return."
         case .stairs: return "Click for stairs of the usual size, or drag from the bottom step to the top one."
+        case .roof: return "Draw some walls first. Then click inside them to put a roof on."
         case .rectangle, .ellipse: return "Drag to draw. Then type its width, press Tab, and type its depth."
         case .polygon: return "Click each corner. Click the first one again to finish."
         case .text: return nil
@@ -195,7 +196,7 @@ private struct LineOptions: View {
                         .background(on ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help("\(style.rawValue.capitalized) line")
+                .buttonStyle(.plain).help(meaning(style))
                 .accessibilityLabel("\(style.rawValue.capitalized) line").accessibilityAddTraits(on ? .isSelected : [])
             }
             if heads {
@@ -204,6 +205,15 @@ private struct LineOptions: View {
                 head(1, "arrow.right", "Arrowhead where the line ends")
             }
         }
+    }
+
+    /// In a house, closed shapes with a broken outline mean something.
+    private func meaning(_ style: LineStyle) -> String {
+        if !heads, editor.setup.hasWalls {
+            if style == .dashed { return "Dashed: an area of floor, such as a porch or dining corner" }
+            if style == .dotted { return "Dotted: landscape, such as a garden or driveway" }
+        }
+        return "\(style.rawValue.capitalized) line"
     }
 
     private func head(_ bit: Int, _ symbol: String, _ help: String) -> some View {
@@ -220,17 +230,69 @@ private struct LineOptions: View {
     }
 }
 
+/// Settings for the selected roofs. A house with wings has several, usually set together.
+private struct RoofOptions: View {
+    @ObservedObject var editor: Editor
+    let roofs: [SketchCore.Shape]
+
+    private func change(_ body: @escaping (inout SketchCore.Shape) -> Void) {
+        editor.edit { $0.update(Set(roofs.map(\.id)), body) }
+        editor.focusCanvas()
+    }
+
+    var body: some View {
+        let r = roofs[0], one = roofs.count == 1, units = editor.units
+        let same = roofs.allSatisfy { $0.roof == r.roof }, level = roofs.allSatisfy { abs($0.pitch - r.pitch) < 1e-6 }, flat = roofs.contains { $0.roof == .flat }
+        // An A-frame's slope is easier to picture in degrees.
+        let degrees = r.roof == .aFrame || units == .metric
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Shape", selection: Binding(get: { same ? r.roof : nil }, set: { new in if let new { change { $0.setRoof(new) } } })) {
+                if !same { Text("Mixed").tag(RoofStyle?.none) }
+                ForEach(RoofStyle.allCases, id: \.self) { Text($0.name).tag(RoofStyle?.some($0)) }
+            }
+            if !flat {
+                EntryField("Slope", level ? units.formatSlope(r.pitch, degrees: degrees) : "", prompt: level ? "" : "Mixed", parse: { text in
+                    units.parseSlope(text, degrees: degrees).flatMap { v in roofs.allSatisfy { $0.roof.pitches.contains(v) } ? v : nil }
+                }, editor) { v in change { $0.pitch = v } }
+            }
+            if one, r.roof == .aFrame {
+                EntryField("Peak", units.format(r.roofRise), parse: { text in
+                    units.parse(text).flatMap { r.roof.pitches.contains($0 * r.pitch / r.roofRise) ? $0 : nil }
+                }, editor) { v in change { $0.pitch *= v / r.roofRise } }
+            }
+            EntryField("Overhang", roofs.allSatisfy { $0.overhang == r.overhang } ? units.format(r.overhang) : "", parse: { text in
+                Double(text.trimmingCharacters(in: CharacterSet(charactersIn: " '\"cm"))) == 0 ? 0 : units.parse(text).flatMap { $0 <= 120 ? $0 : nil }
+            }, editor) { v in change { $0.overhang = v } }
+            if !flat {
+                Button(roofs.contains { $0.roof == .shed } ? "Turn Slope" : roofs.count > 1 ? "Turn Ridges" : "Turn Ridge") {
+                    // A shed roof can climb any of four ways. For the rest, two are the same.
+                    change { $0.up = $0.up == .north ? .east : $0.up == .east ? ($0.roof == .shed ? .south : .north) : $0.up == .south ? .west : .north }
+                }.controlSize(.small)
+            }
+            if one, let note = note(r) { Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    private func note(_ r: SketchCore.Shape) -> String? {
+        if r.roof == .aFrame { return "The peak is measured inside, from this floor." }
+        if editor.isBuiltOver(r) { return "There are rooms above this roof. Only an A-frame goes over them; put other roofs on the top floor." }
+        return r.roof == .flat ? nil : "Rises \(editor.units.format(r.roofRise)) above the walls."
+    }
+}
+
 /// Appears only while something is selected.
 private struct SelectionPanel: View {
     @ObservedObject var editor: Editor
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            let roofs = editor.selectedShapes.filter { $0.kind == .roof && !$0.locked }
             if let s = editor.selected {
                 if s.locked { Text("Locked").foregroundStyle(.secondary) } else { sizes(s).id(s.id) }
             } else {
                 Text("\(editor.selection.count) shapes").foregroundStyle(.secondary)
             }
+            if !roofs.isEmpty { RoofOptions(editor: editor, roofs: roofs) }
             if editor.selectedShapes.contains(where: \.hasStyle), !editor.movable.isEmpty {
                 LineOptions(editor: editor, heads: editor.selectedShapes.contains { $0.kind == .line })
             }
@@ -245,19 +307,27 @@ private struct SelectionPanel: View {
             EntryField("Inside", editor.units.format(inside), parse: editor.units.parse, editor) { editor.setInside(to: $0) }
         }
         if s.kind == .wall { length("Thickness", s.thickness, .thickness) }
-        if s.isBox || s.kind == .polygon || s.isOpening { length("Width", s.width, .width) }
-        if s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
-        if s.kind != .text {
+        if s.kind == .loft {
+            length("Depth", s.loftLength, s.ridgeIsLevel ? .width : .depth)
+            Text("Drag either end to pull this floor back into a loft. It is \(editor.units.format(s.ridgeIsLevel ? s.depth : s.width)) wide between the slopes.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if s.isBox || s.kind == .polygon || s.isOpening { length("Width", s.width, .width) }
+        if s.kind != .loft, s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
+        if s.kind != .text && s.kind != .roof && s.kind != .loft && !editor.isArea(s) {
             EntryField(s.kind == .stairs ? "Climb" : "Height", editor.units.format(s.height), parse: heightOrZero, editor) { v in
                 editor.edit { $0.update([s.id]) { $0.height = v } }
             }
+        }
+        if editor.isArea(s) {
+            Text("\(editor.units.formatArea(s.size)) of \(s.style == .dashed ? "floor, level with this one" : "ground"). Write inside it to name it.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if s.kind == .window {
             EntryField("Sill", editor.units.format(s.lift), parse: heightOrZero, editor) { v in
                 editor.edit { $0.update([s.id]) { $0.lift = v } }
             }
         }
-        if s.isBox {
+        if s.isBox, s.kind != .loft {
             EntryField("Angle", String(format: "%g°", (s.rotation * 1800 / .pi).rounded() / 10), prompt: "0°",
                        parse: { Double($0.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)) }, editor) { degrees in
                 editor.edit { $0.rotate([s.id], by: degrees * .pi / 180 - s.rotation, around: s.center) }

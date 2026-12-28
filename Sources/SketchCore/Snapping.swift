@@ -50,7 +50,7 @@ public struct Snapper {
     /// Grid steps count from `start` while drawing, so lengths come out round.
     public func snap(_ p: Point, in drawing: Drawing, start: Point? = nil, ignoring: [Point] = []) -> Point {
         func ignored(_ c: Point) -> Bool { ignoring.contains { $0.isNear(c) } }
-        let corners = (drawing.shapes.filter { $0.kind != .text }.flatMap(\.corners) + guides).filter { !ignored($0) }
+        let corners = (drawing.shapes.filter { $0.kind != .text && $0.kind != .roof && $0.kind != .loft }.flatMap(\.corners) + guides).filter { !ignored($0) }
         if let c = corners.min(by: { ($0 - p).length < ($1 - p).length }), (c - p).length <= reach { return c }
 
         let from = start ?? Point(0, 0)
@@ -63,7 +63,7 @@ public struct Snapper {
             best = Point(line(p.x, best.x, corners.map(\.x) + (start.map { [$0.x] } ?? [])),
                          line(p.y, best.y, corners.map(\.y) + (start.map { [$0.y] } ?? [])))
         }
-        let edge = (drawing.shapes.flatMap(\.edges) + edges)
+        let edge = (drawing.shapes.filter { $0.kind != .roof && $0.kind != .loft }.flatMap(\.edges) + edges)
             .filter { !ignored($0.0) && !ignored($0.1) }
             .map { ($0, p.distance(toSegment: $0.0, $0.1)) }
             .min { $0.1 < $1.1 }
@@ -72,10 +72,11 @@ public struct Snapper {
     }
 
     /// How far to move shapes for a drag of `d`: corner to corner if close, else whole grid steps.
-    public func move(_ ids: Set<UUID>, by d: Point, in drawing: Drawing) -> Point {
+    /// `stays` lets corners that touch already hold on, instead of catching only on new ones.
+    public func move(_ ids: Set<UUID>, by d: Point, in drawing: Drawing, stays: Bool = false) -> Point {
         let moving = drawing.shapes.filter { ids.contains($0.id) && !$0.isOpening && $0.kind != .text }.flatMap(\.corners)
-        let still = (drawing.shapes.filter { !ids.contains($0.id) && !$0.isOpening && $0.kind != .text }.flatMap(\.corners) + guides)
-            .filter { s in !moving.contains { $0.isNear(s) } }
+        let still = (drawing.shapes.filter { !ids.contains($0.id) && !$0.isOpening && $0.kind != .text && $0.kind != .roof && $0.kind != .loft }.flatMap(\.corners) + guides)
+            .filter { s in stays || !moving.contains { $0.isNear(s) } }
         var best: (Point, Double)?
         for m in moving {
             for s in still {

@@ -43,9 +43,11 @@ extension Drawing {
         var found = loops().compactMap { loop in
             Room.area(loop.map(\.p)) > 1 ? Self.inset(loop).map { Room(inside: $0, middle: loop.map(\.p)) } : nil
         }.filter { Room.area($0.inside) > 1 }
-        let words = shapes.filter { $0.kind == .text }
+        // An area inside a room keeps its words to itself.
+        let spaces = found.map(Space.init) + areaShapes.map(Space.init)
+        let words = shapes.filter { $0.kind == .text }.map { ($0, Space.named(by: $0.center, spaces)) }
         for i in found.indices {
-            found[i].name = words.filter { found[i].contains($0.center) }.map { $0.text.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " / ")
+            found[i].name = words.filter { $0.1.contains(i) }.map(\.0).map { $0.text.replacingOccurrences(of: "\n", with: " ") }.joined(separator: " / ")
         }
         return found.sorted { ($0.min.y.rounded(), $0.min.x) < ($1.min.y.rounded(), $1.min.x) }
     }

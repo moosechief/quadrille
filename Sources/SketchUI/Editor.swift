@@ -5,14 +5,14 @@ typealias Shape = SketchCore.Shape
 typealias Point = SketchCore.Point
 
 public enum Tool: String, CaseIterable {
-    case select, hand, wall, door, window, stairs, line, rectangle, ellipse, polygon, text, tape
+    case select, hand, wall, door, window, stairs, roof, line, rectangle, ellipse, polygon, text, tape
     case resistor, capacitor, diode, battery, toggle, ground
 
     /// The toolbar for each kind of drawing. Blank paper gets only lines and basic shapes.
     static func all(for project: Setup.Project) -> [Tool] {
         switch project {
         case .blank: [.select, .hand, .line, .rectangle, .ellipse, .polygon, .text, .tape]
-        case .house: [.select, .hand, .wall, .door, .window, .stairs, .line, .rectangle, .ellipse, .polygon, .text, .tape]
+        case .house: [.select, .hand, .wall, .door, .window, .stairs, .roof, .line, .rectangle, .ellipse, .polygon, .text, .tape]
         case .circuit: [.select, .hand, .line, .resistor, .capacitor, .diode, .battery, .toggle, .ground, .rectangle, .ellipse, .text, .tape]
         case .parts: [.select, .hand, .tape, .line, .rectangle, .ellipse, .polygon, .text]
         }
@@ -37,6 +37,7 @@ public enum Tool: String, CaseIterable {
         case .door: "D"
         case .window: "N"
         case .stairs: "U"
+        case .roof: "F"
         case .line: project == .circuit ? "W" : "L"
         case .rectangle: project == .circuit ? "B" : "R"
         case .ellipse: "O"
@@ -60,6 +61,7 @@ public enum Tool: String, CaseIterable {
         case .door: "door.left.hand.open"
         case .window: "window.vertical.closed"
         case .stairs: "stairs"
+        case .roof: "house.lodge"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
         case .polygon: "hexagon"
@@ -120,6 +122,13 @@ public final class Editor: ObservableObject {
     /// The real sun in the 3/4 view; without a time, the light follows the viewer.
     @Published var sunTime: Daylight.Time?
     @Published var sunSeason = Daylight.Season.between
+    @Published var roofView = RoofView.off
+    /// Whether the 3/4 view shows the names of rooms and areas.
+    @Published var showNames = true
+    var hasNames: Bool { setup.hasWalls && floors.contains { $0.drawing.shapes.contains { $0.kind == .text } } }
+    /// In a house, a closed shape with a broken outline is an area.
+    func isArea(_ s: Shape) -> Bool { setup.hasWalls && s.isArea }
+    var hasRoof: Bool { floors.contains { $0.drawing.shapes.contains { $0.kind == .roof } } }
     /// Whether the panel for north and latitude is open.
     @Published var aimingSun = false
     var daylight: Daylight? {
@@ -153,6 +162,10 @@ public final class Editor: ObservableObject {
     var tools: [Tool] { Tool.all(for: setup.project) }
     var grid: Grid { Grid(pointsPerInch: zoom, units: units) }
     var snapper: Snapper {
+        plainSnapper.catching(floor > 0 && setup.hasWalls ? Solids.loftGuides(floors.map(\.drawing), floor: floor, thickness: setup.wallThickness) : ([], []))
+    }
+    /// For the edge of a loft, which shouldn't catch on the places for a railing along itself.
+    var plainSnapper: Snapper {
         Snapper(grid: grid.snap, reach: 10 / zoom, isometric: setup.paper == .isometric,
                 guides: floorBelow?.shapes.filter { $0.kind != .text }.flatMap(\.corners) ?? [])
     }
@@ -164,12 +177,25 @@ public final class Editor: ObservableObject {
         s.edges = faces.edges
         return s
     }
+    /// Roofs reach the outside of the walls, so they catch on wall faces and not on center lines.
+    var roofSnapper: Snapper {
+        var s = Snapper(grid: grid.snap, reach: 10 / zoom)
+        let faces = drawing.wallFaces, below = floorBelow?.wallFaces
+        s.guides = faces.corners + (below?.corners ?? [])
+        s.edges = faces.edges + (below?.edges ?? [])
+        return s
+    }
+    /// Where an A-frame's slope meets this floor, and where it is too low to stand.
+    var headroom: [Headroom] { Solids.headroom(floors.map(\.drawing), floor: floor, clear: Renderer.standing(units)) }
+    /// Whether the middle of a roof on this floor has rooms on top of it.
+    func isBuiltOver(_ r: Shape) -> Bool { floors[(floor + 1)...].contains { $0.drawing.rooms.contains { $0.contains(r.center) } } }
     var renderer: Renderer { Renderer(zoom: zoom, origin: origin, size: canvasSize, setup: setup) }
     /// False while the start screen or the 3/4 view covers the paper.
     var isDrawing: Bool { choosing == nil && peek == nil }
-    var peekFaces: [Face] {
-        guard let p = peek else { return [] }
-        return p.allFloors ? Solids.picture(of: floors.map(\.drawing), corner: p.corner, light: daylight) : Solids.picture(of: [drawing], over: floorBelow, corner: p.corner, light: daylight)
+    var peekFaces: [Face] { peekScene.faces }
+    var peekScene: Solids.Scene {
+        guard let p = peek else { return .init() }
+        return Solids.scene(of: floors.map(\.drawing), only: p.allFloors ? nil : floor, corner: p.corner, light: daylight, roof: roofView, areas: setup.hasWalls, names: hasNames && showNames)
     }
     var floorBelow: Drawing? { floor > 0 ? floors[floor - 1].drawing : nil }
     var selected: Shape? { selection.count == 1 ? drawing[selection.first!] : nil }
@@ -254,7 +280,34 @@ public final class Editor: ObservableObject {
         guard before != drawing else { return }
         var old = floors
         old[floor].drawing = before
+        fitLofts(from: old)
+        guard old != floors else { return }
         record(Snapshot(floors: old, floor: floor))
+    }
+
+    private func fitLofts(from old: [Floor], rescaled: Bool = false) {
+        let now = floors.map(\.drawing), new = Solids.fitLofts(now, from: old.map(\.drawing), rescaled: rescaled)
+        for i in floors.indices where new[i] != now[i] { floors[i].drawing = new[i] }
+    }
+
+    /// This floor as it would be with its lofts fitted, while one is being dragged.
+    func fitted(_ d: Drawing) -> Drawing {
+        var house = floors.map(\.drawing)
+        house[floor] = d
+        return Solids.fitLofts(house, from: house)[floor]
+    }
+
+    /// Whether a wall lies along the open edge of a loft, where it would be a railing.
+    func isRailing(_ w: Shape) -> Bool {
+        guard w.kind == .wall else { return false }
+        return drawing.shapes.contains { s in
+            s.kind == .loft && zip(s.loftEnds, Solids.openEnds(floors.map(\.drawing), floor: floor, of: s)).contains { end, open in
+                open && [w.a, w.b].allSatisfy { p in
+                    let d = end.1 - end.0
+                    return abs(d.cross(p - end.0)) / d.length < w.thickness / 2 + 3
+                }
+            }
+        }
     }
 
     func edit(_ change: (inout Drawing) -> Void) {
@@ -298,8 +351,12 @@ public final class Editor: ObservableObject {
         let name = given ?? (above ? (1...).lazy.map { "Floor \($0)" }.first { !used.contains($0) }!
             : used.contains("Basement") ? "Lower \(floors.count)" : "Basement")
         floors.insert(Floor(name: name), at: at)
+        // Inside an A-frame there is a floor already, ready to be pulled back into a loft.
+        let new = above ? Solids.lofts(floors.map(\.drawing), floor: at) : []
+        floors[at].drawing.add(new)
         record(before)
-        (floor, selection, typing) = (at, [], nil)
+        (floor, selection, typing) = (at, Set(new.map(\.id)), nil)
+        if !new.isEmpty { tool = .select }
     }
 
     func rename(floor i: Int, to name: String) {
@@ -345,7 +402,8 @@ public final class Editor: ObservableObject {
     }
 
     func insert(_ shapes: [Shape], offset: Point) {
-        var new = Drawing.copies(of: shapes)
+        var new = Drawing.copies(of: shapes.filter { $0.kind != .loft })
+        guard !new.isEmpty else { return NSSound.beep() }
         for i in new.indices where !new[i].isOpening { new[i].translate(offset) }
         edit { $0.add(new) }
         tool = .select
@@ -418,6 +476,23 @@ public final class Editor: ObservableObject {
         edit { $0.rotate(movable, by: angle, around: (lo + hi) * 0.5) }
     }
 
+    /// A click with the Roof tool covers the house there. If it has a roof already, that is selected instead.
+    func addRoof(at p: Point) {
+        if let there = drawing.shapes.last(where: { $0.kind == .roof && $0.contains(p, slop: 0) }) {
+            (selection, tool) = ([there.id], .select)
+            return
+        }
+        if let there = Solids.aFrame(floors.map(\.drawing), over: p, floor: floor) {
+            go(to: there.floor)
+            (selection, tool) = ([there.roof.id], .select)
+            return
+        }
+        let new = drawing.roofs(at: p, under: floors.indices.contains(floor + 1) ? floors[floor + 1].drawing : nil)
+        guard !new.isEmpty else { return NSSound.beep() }
+        edit { $0.add(new) }
+        (selection, tool) = (Set(new.map(\.id)), .select)
+    }
+
     func nudge(_ dx: Double, _ dy: Double) {
         let g = grid.snap
         edit { $0.move(movable, by: Point(dx * g, dy * g)) }
@@ -427,7 +502,18 @@ public final class Editor: ObservableObject {
 
     func set(_ dimension: Measure, to value: Double) {
         guard let s = selected else { return }
+        if s.kind == .loft { return setLoft(s, long: value) }
         edit { $0.set(dimension, of: s.id, to: value) }
+    }
+
+    /// Pulls back the open end of a loft, or the first end if neither is open yet.
+    private func setLoft(_ s: Shape, long: Double) {
+        let open = Solids.openEnds(floors.map(\.drawing), floor: floor, of: s), moves = open[0] || !open[1] ? 0 : 1
+        let ends = s.handles, u = (ends[moves] - ends[1 - moves]) * (1 / s.loftLength)
+        edit {
+            $0.moveCorner(moves, of: s.id, to: ends[1 - moves] + u * long)
+            $0.update([s.id]) { $0.settled = true }
+        }
     }
 
     /// Sets a wall's length by the clear space between the walls at its ends.
@@ -444,6 +530,7 @@ public final class Editor: ObservableObject {
         guard current > 0 else { return }
         let factor = value / current, anchor = toScreen(s.a), before = Snapshot(floors: floors, floor: floor)
         for i in floors.indices { floors[i].drawing.rescale(by: factor, around: s.a) }
+        fitLofts(from: before.floors, rescaled: true)
         drawing.update([s.id]) { $0.settled = true }
         record(before)
         zoom = min(1600, max(0.02, zoom / factor))
@@ -455,7 +542,7 @@ public final class Editor: ObservableObject {
         guard let s = selected, !s.locked, s.kind != .text, s.kind != .polygon else { return false }
         if typing == nil {
             guard let c = characters.first, c.isASCII, c.isNumber || c == "." else { return false }
-            typing = Typing(dimension: s.isLinear ? .length : .width, text: "")
+            typing = Typing(dimension: s.isLinear ? .length : s.kind == .loft && !s.ridgeIsLevel ? .depth : .width, text: "")
         }
         typing!.text += characters
         return true
@@ -468,7 +555,7 @@ public final class Editor: ObservableObject {
             return
         }
         set(t.dimension, to: value)
-        typing = moveToNext && t.dimension == .width && selected?.isBox == true ? Typing(dimension: .depth, text: "") : nil
+        typing = moveToNext && t.dimension == .width && selected?.isBox == true && selected?.kind != .loft ? Typing(dimension: .depth, text: "") : nil
     }
 
     // MARK: Polygons and text
@@ -523,5 +610,14 @@ public final class Editor: ObservableObject {
             selection = [s.id]
         }
         tool = .select
+    }
+}
+
+private extension Snapper {
+    func catching(_ more: (corners: [Point], edges: [(Point, Point)])) -> Snapper {
+        var s = self
+        s.guides += more.corners
+        s.edges += more.edges
+        return s
     }
 }

@@ -29,12 +29,14 @@ let tools: [[String: Any]] = [
      "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."), "floor": floor]),
      "annotations": ["readOnlyHint": true]],
     ["name": "get_picture", "title": "Look at the drawing",
-     "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly; or, with view, of the house standing up in 3/4 view, with walls, floors, stairs, sunlight and shadows. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
+     "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly; or, with view, of the house standing up in 3/4 view, with walls, floors, stairs, roofs, sunlight and shadows. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
      "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."),
                             "floor": text("Name of the floor. If left out: from above, the one showing; standing up, the whole house, where upper floors hide the rooms below them."),
                             "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. Unless time or season is given, the sun moves with the viewer, so shadows say nothing about real daylight.", ["above", "southeast", "southwest", "northwest", "northeast"]),
                             "time": text("With a corner view: lights the house with the real sun, and tells how much of each room's floor it reaches. Morning and afternoon are halfway between noon and sunrise or sunset. Midday if only season is given.", ["morning", "midday", "afternoon"]),
-                            "season": text("Goes with time. Spring or fall if left out.", ["summer", "spring or fall", "winter"])]),
+                            "season": text("Goes with time. Spring or fall if left out.", ["summer", "spring or fall", "winter"]),
+                            "roof": text("With a corner view: off hides the roof, and is the default; cutaway breaks the near part away along a ragged line, to show the rooms under it; on shows it whole.", ["off", "cutaway", "on"]),
+                            "labels": ["type": "boolean", "description": "With a corner view: names rooms and areas on their floors. On if left out."]]),
      "annotations": ["readOnlyHint": true]],
     ["name": "add_floor", "title": "Add a floor",
      "description": "Adds an empty floor above or below all the others and shows it. Every floor uses the same x and y, so a room at the same position on two floors is directly above itself.",
@@ -54,6 +56,14 @@ let tools: [[String: Any]] = [
         "x": text("Instead of next_to: position of the northwest inside corner, with its unit."),
         "y": text("Goes with x. Larger is further south."),
      ], ["name", "width", "depth"]))], ["drawing", "rooms"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "add_area", "title": "Mark an area",
+     "description": "Marks out part of the plan without walls and names it. A floor area is level with the floor it is drawn on: a dining corner in an open room, or a porch or deck outside the walls. A landscape area lies on the ground: a garden or driveway. Areas are flat, hold nothing up, and are not rooms. Give x, y, width and depth, or points for any other outline.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "name": text("Such as \"Porch\"."), "kind": text("", ["floor", "landscape"]),
+                            "x": text("West edge, with its unit, on the drawing's own x and y; can be negative."), "y": text("North edge."),
+                            "width": text("East-west size, with its unit."), "depth": text("North-south size."),
+                            "round": ["type": "boolean", "description": "An ellipse of that width and depth instead of a rectangle."],
+                            "points": list(object(["x": text("With its unit."), "y": text("With its unit.")], ["x", "y"]))], ["drawing", "name", "kind"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "add_openings", "title": "Add doors and windows",
      "description": "Puts doors and windows into the walls of rooms. All are added or none. To move one, remove it and add it again.",
@@ -76,8 +86,23 @@ let tools: [[String: Any]] = [
                             "from_west": text("Distance from the room's inside west wall. Centered if left out."),
                             "from_north": text("Distance from the room's inside north wall. Centered if left out.")], ["drawing", "room", "up"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "add_roof", "title": "Add a roof",
+     "description": "Puts a roof on the floor it covers. Left to itself it covers everything the floor's walls close in, except parts with rooms above; a house with wings gets one crossing piece for each. Gable, hip, shed and flat roofs rest on top of that floor's walls, so put them on the top floor, or on a lower one over a wing with nothing above it. An A-frame stands on its floor and is the side walls as well: put it on the lowest floor it covers, and floors added above fit themselves inside it; set_loft makes one a loft. Its two end walls are ordinary walls, trimmed to the slope. To change a roof, remove it and add it again.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "shape": text("", ["a-frame", "gable", "hip", "shed", "flat"]),
+                            "rooms": list(text("Cover only the box around these rooms, by name.")),
+                            "slope": text("Rise over run, such as \"6/12\", or degrees, such as \"60 degrees\". If left out: 60 degrees for an A-frame, 3/12 for a shed roof, 6/12 for the rest."),
+                            "overhang": text("How far it reaches past the walls, with its unit. 12 in if left out."),
+                            "ridge": text("The way the ridge runs. The long way of the house if left out.", ["east-west", "north-south"]),
+                            "climbs": text("Shed roofs: the side that is highest.", sides)], ["drawing", "shape"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "set_loft", "title": "Set the depth of a loft",
+     "description": "For a floor inside an A-frame. add_floor makes such a floor whole, fitted between the slopes and the end walls, so it needs no rooms or walls of its own. This pulls it back from one end into a loft, leaving the rest open to below, or makes it whole again.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "depth": text("How far the loft reaches from its end wall, with its unit. From end to end if left out."),
+                            "against": text("The end wall it starts from. Needed with depth.", sides),
+                            "railing": ["type": "boolean", "description": "Adds a railing 3 ft high along the open edge. An earlier railing is taken away either way."], "person_asked": asked], ["drawing"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "move_wall", "title": "Move a wall",
-     "description": "Slides one wall of a room to make the room bigger or smaller. The room on the other side gives up or gains that space.",
+     "description": "Slides one wall of a room to make the room bigger or smaller. The room on the other side gives up or gains that space, and a roof that ends at the wall goes with it.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "room": text("Room to change."), "side": text("Which wall of that room.", sides),
                             "by": text("How far outward, with its unit; negative moves it inward and makes the room smaller."), "person_asked": asked], ["drawing", "room", "side", "by"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": true]],
@@ -90,7 +115,7 @@ let tools: [[String: Any]] = [
 let instructions = """
 Quadrille is a drawing app on this Mac for floor plans to scale. The person sees every change as you make it and can edit the same drawing by hand. \
 Read the drawing before changing it. After a set of changes, use get_picture to check the layout: that rooms connect, hallways work and doors have space. \
-A house with more than one floor needs stairs: draw them with add_stairs on the lower floor, keep a stairwell room or opening over them at the same x and y on the floor above, and check that they step off somewhere sensible; get_picture with a view from a corner shows this standing up. Give it a time and season to compare how layouts catch the sun. The person sets true north and latitude with the N button in the 3/4 view; if sunlight matters and those are still at the defaults (top of the page, 40° N), ask whether they fit. Check too that upper walls sit sensibly over lower ones. \
+A house with more than one floor needs stairs: draw them with add_stairs on the lower floor, keep a stairwell room or opening over them at the same x and y on the floor above, and check that they step off somewhere sensible; get_picture with a view from a corner shows this standing up. Give it a time and season to compare how layouts catch the sun. The person sets true north and latitude with the N button in the 3/4 view; if sunlight matters and those are still at the defaults (top of the page, 40° N), ask whether they fit. Check too that upper walls sit sensibly over lower ones. A roof comes last, with add_roof; cutaway in get_picture shows how the rooms sit under it. Under an A-frame, get_drawing says where the ceiling gets too low to stand. \
 Your additions are in pencil, meaning not decided; settled parts are the person's decisions. Undo in Quadrille takes back one of your calls at a time.
 """
 
@@ -163,7 +188,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.9.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.10.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":
