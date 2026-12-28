@@ -41,6 +41,8 @@ public struct Elevation {
     public var roof: [Point] = []
     /// The ground outside, at its two ends.
     public var ground: (Point, Point)?
+    /// Where it is level in front of the wall instead, from left to right.
+    public var groundSteps: [(x0: Double, x1: Double, y: Double)] = []
     /// Under the peak of an A-frame.
     public var peak: Double?
     public var isOutside = false
@@ -163,9 +165,21 @@ public struct Elevation {
         isOutside = here == nil
         let way = Self.compass(isOutside ? out : out * -1)
         title = isOutside ? (behind == nil && !inner.isEmpty || inner.isEmpty ? "Wall from the \(way)" : "\(way.capitalized) side") : "\(here!.name.isEmpty ? "Room" : here!.name), \(way) wall"
-        if here == nil || behind == nil, let g = Solids.grade(house, main: main) {
-            let o = out * (here == nil ? deep : -deep)
+        if here == nil || behind == nil, let t = Solids.terrain(house, main: main) {
+            let o = out * (here == nil ? deep : -deep), g = t.base, front = out * (here == nil ? deep + 1 : -deep - 1)
             ground = (Point(0, g.height(at(0) + o) - level), Point(width, g.height(at(width) + o) - level))
+            var all: [(x0: Double, x1: Double, y: Double)] = []
+            for pad in t.pads { for piece in pad.pieces {
+                var (lo, hi) = (-Double.infinity, Double.infinity)
+                for h in Solids.upright(piece) {
+                    let c = h(Point3(at(0) + front, 0)), k = Point(h.n.x, h.n.y).dot(right)
+                    if abs(k) < 1e-9 { if c > 0 { hi = -.infinity } } else if k > 0 { hi = min(hi, -c / k) } else { lo = max(lo, -c / k) }
+                }
+                if hi - lo > 0.1 { all.append((lo, hi, pad.z - level)) }
+            } }
+            for s in all.sorted(by: { $0.x0 < $1.x0 }) {
+                if let last = groundSteps.last, abs(last.x1 - s.x0) < 0.1, last.y == s.y { groundSteps[groundSteps.count - 1].x1 = s.x1 } else { groundSteps.append(s) }
+            }
         }
     }
 

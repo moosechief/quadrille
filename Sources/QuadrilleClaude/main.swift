@@ -124,9 +124,10 @@ let tools: [[String: Any]] = [
                             "railing": ["type": "boolean", "description": "Adds a railing 3 ft high along the open edge. An earlier railing is taken away either way."], "person_asked": asked], ["drawing"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "set_ground", "title": "Set the ground",
-     "description": "Says how high the ground is around the house, measured down from the main floor. One mark makes level ground: 4 ft below gives a half-basement. Two marks make one even slope through both, such as a hillside: 6 in below at the back and 9 ft below at the front gives a walk-out basement. Replaces any earlier marks; an empty list puts the ground back just under the main floor. A basement is a floor added below with add_floor; without marks it is entirely underground.",
+     "description": "Says how high the ground is around the house, measured down from the main floor. One mark makes level ground: 4 ft below gives a half-basement. Two marks make one even slope through both, such as a hillside: 6 in below at the back and 9 ft below at the front gives a walk-out basement. Replaces any earlier marks, or keeps them if left out; an empty list puts the ground back just under the main floor. A basement is a floor added below with add_floor; without marks it is entirely underground. level_areas makes landscape areas from add_area flat, each at its own height, while the ground around them keeps its slope: a driveway level with a garage floor, or a patio cut into a hill.",
      "inputSchema": object(["drawing": drawing, "marks": list(object(["x": text("With its unit."), "y": text("With its unit."), "below": text("How far the ground there is below the main floor, with its unit. 0 is level with it, and negative is higher.")], ["x", "y", "below"])),
-                            "person_asked": asked], ["drawing", "marks"]),
+                            "level_areas": list(object(["area": text("Name of a landscape area on the main floor."), "below": text("How far it is below the main floor, with its unit; negative is higher. Left out, it goes back to following the slope.")], ["area"])),
+                            "person_asked": asked], ["drawing"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "move_wall", "title": "Move a wall",
      "description": "Slides one wall of a room to make the room bigger or smaller. The room on the other side gives up or gains that space, and a roof that ends at the wall goes with it.",
@@ -215,7 +216,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.15.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.16.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

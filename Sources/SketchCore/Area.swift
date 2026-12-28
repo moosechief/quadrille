@@ -84,16 +84,16 @@ public struct FlatName: Equatable {
 
 extension Solids {
     /// Lays the names on a floor where they are written, turned end for end if they would read backward. Whatever stands in front covers them.
-    mutating func addNames(_ house: [Drawing], floor i: Int, at base: Double, ground: Grade) {
+    mutating func addNames(_ house: [Drawing], floor i: Int, at base: Double, ground: Terrain) {
         let spaces = house[i].areaShapes.map(Space.init) + Self.rooms(house, floor: i).map(Space.init)
         for w in house[i].shapes where w.kind == .text && w.isDrawable {
             guard let mine = Space.named(by: w.center, spaces).first else { continue }
-            let onGround = spaces[mine].area?.style == .dotted, g = onGround ? ground : Grade(z: base)
+            let onGround = spaces[mine].area?.style == .dotted, g = onGround ? ground.grade(at: w.center) : Grade(z: base)
             var right = Point(1, 0).rotated(by: w.rotation)
             if Face.project(spin(Point3(right, 0))).x < -1e-6 { right = right * -1 }
             let down = Point(-right.y, right.x), r = right * (w.width / 2), d = down * (w.depth / 2), c = w.center
             let name = FlatName(text: w.text, textSize: w.textSize, corner: spin(g.on(c - r - d)), right: spin(Point3(right, g.slope.dot(right))), down: spin(Point3(down, g.slope.dot(down))))
-            addName(name, [c - r - d, c + r - d, c + r + d, c - r + d].map(g.on), w.id, inGround: onGround)
+            addName(name, [c - r - d, c + r - d, c + r + d, c - r + d].map(g.on), w.id, inGround: onGround ? g : nil)
         }
     }
 }

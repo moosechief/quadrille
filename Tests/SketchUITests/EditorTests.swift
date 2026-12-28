@@ -1466,6 +1466,74 @@ final class EditorTests {
         }
     }
 
+    @Test func aDottedShapeIsMadeLevel() throws {
+        editor.start(Setup(.house))
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 240, depth: 240, thickness: 4.5)
+            let south = d.shapes.filter { $0.kind == .wall && min($0.a.y, $0.b.y) > 230 }[0]
+            var door = SketchCore.Shape(.door, on: south, along: 120), drive = SketchCore.Shape(.rectangle, Point(20, 244.5), Point(220, 480))
+            (door.span, door.height, door.swing, drive.style) = (192, 84, 4, .dotted)
+            d.add([door, drive, .grade(at: Point(-150, 120), below: 40), .grade(at: Point(450, 120), below: -20)])
+        }
+        editor.zoomToFit()
+        var d: Drawing { editor.drawing }
+        let base = d.grades, drive = d.shapes.first { $0.style == .dotted }!
+        press("g"); click(Point(120, 400))
+        let pad = try #require(d.pads.first)
+        #expect(d.pads.count == 1 && editor.selected?.id == pad.mark.id && d.grades == base && d.idleMarks.isEmpty)
+        // It starts from how high the ground was right there.
+        #expect(abs(pad.mark.lift - 13) < 1, "\(pad.mark.lift)")
+        press("1'"); press("\r", code: 36)
+        #expect(d.pads[0].mark.lift == 12)
+        try shot("pad-1-plan")
+        // A second click in it finds the same mark.
+        editor.selection = []; press("g"); click(Point(60, 300))
+        #expect(d.pads.count == 1 && editor.selected?.id == pad.mark.id)
+        // Moving or deleting the shape takes its mark along, so the hill never changes.
+        editor.edit { $0.move([drive.id], by: Point(0, 24)) }
+        #expect(d.pads.count == 1 && d.grades == base && d.pads[0].mark.a.y > pad.mark.a.y + 23)
+        editor.undo()
+        editor.edit { $0.delete([drive.id]) }
+        #expect(d.pads.isEmpty && d.grades == base && d.idleMarks.isEmpty)
+        editor.undo()
+        // Dragged out of its shape, it does nothing, and says so.
+        editor.edit { $0.move([pad.mark.id], by: Point(300, 0)) }
+        #expect(d.idleMarks == [pad.mark.id] && d.grades == base)
+        editor.selection = []; try shot("pad-2-idle")
+        editor.undo()
+        editor.face(d.shapes.first { $0.kind == .wall && min($0.a.y, $0.b.y) > 230 }!)
+        #expect(editor.elevation!.groundSteps.count == 1)
+        try shot("pad-3-wall")
+        press("\u{1b}", code: 53)
+        for corner in 0..<4 { editor.peek = Editor.Peek(corner: corner, allFloors: true); try shot("pad-4-corner\(corner)") }
+        editor.sunTime = .morning; try shot("pad-5-sun")
+        editor.sunTime = nil; editor.peek = nil
+
+        // A garage in the basement, with a drive dug down to it.
+        editor.edit { d in d.delete(Set(d.shapes.map(\.id))) }
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 288, depth: 240, thickness: 4.5)
+            var drive = SketchCore.Shape(.rectangle, Point(40, 244.5), Point(248, 480))
+            drive.style = .dotted
+            d.add([drive, .grade(at: Point(140, 400), below: 108)])
+        }
+        editor.addFloor(above: false)
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 288, depth: 240, thickness: 4.5)
+            let south = d.shapes.filter { $0.kind == .wall && min($0.a.y, $0.b.y) > 230 }[0]
+            var door = SketchCore.Shape(.door, on: south, along: 144)
+            (door.span, door.height, door.swing) = (192, 84, 4)
+            d.add([door])
+        }
+        #expect(editor.floors.count == 2 && editor.floors[1].drawing.pads.count == 1 && editor.isSunk)
+        for corner in [0, 1, 2] { for ground in GroundView.allCases {
+            editor.groundView = ground
+            editor.peek = Editor.Peek(corner: corner, allFloors: true)
+            try shot("pad-6-dug-\(corner)-\(ground)")
+        } }
+        editor.peek = nil
+    }
+
     @Test func areaPictures() throws {
         typealias Shape = SketchCore.Shape
         func words(_ s: String, _ x: Double, _ y: Double, _ size: Double = 10) -> Shape {

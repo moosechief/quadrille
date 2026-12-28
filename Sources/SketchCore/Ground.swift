@@ -26,11 +26,6 @@ extension Shape {
     }
 }
 
-extension Drawing {
-    /// One mark makes level ground, and two make a slope from one to the other.
-    public var grades: [Shape] { Array(shapes.filter { $0.kind == .grade }.prefix(2)) }
-}
-
 extension Solids {
     /// The ground around a house whose main floor is at `level`. Without marks it meets the underside of that floor.
     static func grade(_ d: Drawing, level: Double, slab: Double) -> Grade {
@@ -45,8 +40,8 @@ extension Solids {
     }
 
     /// Walls from the underside of the lowest floor down to ground that is lower than that.
-    mutating func addFoundation(_ loop: [Point], under low: Double, _ g: Grade, round: Bool = false) {
-        let deep = loop.map(g.height).min()!
+    mutating func addFoundation(_ loop: [Point], under low: Double, _ t: Terrain, round: Bool = false) {
+        let g = t.base, deep = min(t.heights(around: loop).min()!, loop.map(g.height).min()!)
         guard deep < low - 0.01 else { return }
         for t in Self.convexPieces(loop) {
             let b = Block(loop: t.map { flatSpin(loop[$0]) }, from: deep, to: low, cuts: [spin(g.above)])
@@ -55,16 +50,19 @@ extension Solids {
         let id = UUID()
         for (p, q) in zip(loop, loop.dropFirst() + loop.prefix(1)) {
             let side = Sheet(points: [Point3(p, deep), Point3(q, deep), Point3(q, low), Point3(p, low)], edges: [true, !round, false, !round])
-            if let s = side.within([g.above]) { place(s.points, s.edges, id) }
+            let d = q - p
+            for (s, g) in t.split(side, nudge: Point3(Point(d.y, -d.x) * (1 / max(d.length, 1e-9)), 0)) {
+                if let s = s.within([g.above]) { place(s.points, s.edges, id) }
+            }
         }
     }
 
     /// Whether a side of the house in view is buried deep enough to be worth uncovering.
-    func isBuried(_ slabs: [Slab], _ g: Grade) -> Bool {
+    func isBuried(_ slabs: [Slab], _ g: Terrain) -> Bool {
         slabs.contains { s in
             zip(s.loop, s.loop.dropFirst() + s.loop.prefix(1)).contains { p, q in
                 let d = q - p, out = spin(Point3(d.y, -d.x, 0))
-                return out.x + out.y > 1e-6 && g.height((p + q) * 0.5) - s.top > 24
+                return out.x + out.y > 1e-6 && g.height((p + q) * 0.5 + Point(d.y, -d.x) * (1 / max(d.length, 1e-9))) - s.top > 24
             }
         }
     }
@@ -101,28 +99,22 @@ extension Array where Element == Floor {
 }
 
 extension Solids {
-    static func grade(_ house: [Drawing], main: Int) -> Grade? {
-        guard house.indices.contains(main), main > 0 || !house[main].grades.isEmpty else { return nil }
-        let z = levels(house)
-        return grade(house[main], level: z.levels[main], slab: z.slabs[main])
-    }
-
     /// How far the ground at a spot is below the main floor, as things are now.
     public static func groundBelow(_ house: [Drawing], main: Int, at p: Point) -> Double {
         let z = levels(house)
-        return z.levels[main] - grade(house[main], level: z.levels[main], slab: z.slabs[main]).height(p)
+        return z.levels[main] - terrain(house[main], level: z.levels[main], slab: z.slabs[main]).height(p)
     }
 
     /// Whether the ground hides part of a floor.
     public static func isSunk(_ house: [Drawing], main: Int) -> Bool {
-        guard let g = grade(house, main: main) else { return false }
+        guard let g = terrain(house, main: main) else { return false }
         let z = levels(house).levels
         return house.indices.contains { i in house[i].footprints.contains { $0.contains { g.height($0) > z[i] + 1 } } }
     }
 
     /// How far the ground outside a door or window comes above its bottom. Nil if it doesn't, or if both sides are indoors.
     public static func ground(over o: Shape, _ house: [Drawing], main: Int, floor i: Int) -> Double? {
-        guard let g = grade(house, main: main), o.isOpening, o.length > 0 else { return nil }
+        guard let g = terrain(house, main: main), o.isOpening, o.length > 0 else { return nil }
         let v = (o.b - o.a) * (1 / o.length), n = Point(-v.y, v.x) * (o.thickness / 2 + 1), rooms = rooms(house, floor: i)
         let out = [o.center + n, o.center - n].filter { p in !rooms.contains { $0.contains(p) } }
         guard let p = out.first else { return nil }

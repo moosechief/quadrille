@@ -15,7 +15,7 @@ Graph paper for the Mac, where every line has a real size. Sketch first, then ty
 - **Windows of any shape.** Facing a wall, click out the corners with the Polygon tool, or let a window fill itself up to the roof with an even border.
 - **Skylights.** Click a roof slope with the Window tool, or double-click the slope to face it and place one exactly. They let the real sun in.
 - **Areas.** Give a closed shape a dashed outline and it is a floor: a porch, or the dining corner of an open room. A dotted outline is landscape: a garden or driveway. Write inside to name it.
-- **Basements and slopes.** Add a floor below and it is underground. Mark how far the ground is below the main floor for a half-basement, or mark two spots to set the house on a hillside. The 3/4 view breaks the ground away to show what is in it.
+- **Basements and slopes.** Add a floor below and it is underground. Mark how far the ground is below the main floor for a half-basement, or mark two spots to set the house on a hillside. A mark inside a dotted shape, like a driveway, makes just that shape level. The 3/4 view breaks the ground away to show what is in it.
 - **Roofs.** One click covers the house, wings and all. A-frame, gable, hip, shed or flat, with slopes typed like `6/12`. Lift part of it away in the 3/4 view to see the rooms and loft inside.
 - **Export** a PNG, or a PDF at an exact scale that splits across sheets.
 

@@ -282,6 +282,25 @@ struct ClaudeTests {
         #expect(!refusal("add_openings", ["openings": [["type": "garage_door", "room": "Garage", "side": "south", "width": "30 ft"]]]).isEmpty)
     }
 
+    @Test func claudeCanLevelAreas() throws {
+        try plan()
+        let main = editor.floors[editor.floor].name
+        try run("add_area", ["name": "Driveway", "kind": "landscape", "x": "-30 ft", "y": "0", "width": "20 ft", "depth": "20 ft"])
+        try run("add_area", ["name": "Porch", "kind": "floor", "x": "30 ft", "y": "0", "width": "10 ft", "depth": "10 ft"])
+        let marks: [[String: Any]] = [["x": "10 ft", "y": "-5 ft", "below": "6 in"], ["x": "10 ft", "y": "40 ft", "below": "5 ft"]]
+        let said = try run("set_ground", ["marks": marks, "level_areas": [["area": "driveway", "below": "1 ft"]]])
+        #expect(said.contains("Driveway is level, 1' below \(main)") && said.contains("an even slope through both"), "\(said)")
+        // Each can change without the other.
+        #expect(try run("set_ground", ["level_areas": [["area": "Driveway", "below": "2 ft"]]]).contains("Driveway is level, 2' below"))
+        #expect(editor.drawing.grades.count == 2 && editor.drawing.pads.count == 1)
+        #expect(try run("set_ground", ["marks": []]).contains("Driveway is level") && editor.drawing.grades.isEmpty)
+        #expect(refusal("set_ground", ["marks": [["x": "-20 ft", "y": "5 ft", "below": "1 ft"]]]).contains("inside a landscape area, Driveway"))
+        #expect(refusal("set_ground", ["level_areas": [["area": "Porch", "below": "1 ft"]]]).contains("floor area"))
+        #expect(refusal("set_ground", ["level_areas": [["area": "Pool", "below": "1 ft"]]]).contains("no single area"))
+        #expect(refusal("set_ground", [:]).contains("Give marks"))
+        #expect(try !run("set_ground", ["level_areas": [["area": "Driveway"]]]).contains("is level,") && editor.drawing.pads.isEmpty)
+    }
+
     @Test func claudeCanSetTheGround() throws {
         try plan()
         let main = editor.floors[editor.floor].name

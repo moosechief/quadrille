@@ -328,7 +328,7 @@ struct Renderer {
     }
     /// How far the words beside ground marks reach, on screen.
     func groundReach(_ d: Drawing) -> Double {
-        d.grades.map { beside($0).x + NSAttributedString(string: groundWords($0), attributes: [.font: Editor.font(15)]).size().width + 24 }.max() ?? 0
+        d.shapes.filter { $0.kind == .grade }.map { beside($0).x + NSAttributedString(string: groundWords($0), attributes: [.font: Editor.font(15)]).size().width + 24 }.max() ?? 0
     }
     private func beside(_ s: Shape) -> CGPoint { let c = toScreen(s.a); return CGPoint(x: c.x + 12, y: c.y - 8) }
 
@@ -346,7 +346,9 @@ struct Renderer {
             path.stroke()
             arrowhead(top, at: b, from: a, pass: 40, 1.2)
         }
-        for s in marks {
+        let idle = d.idleMarks
+        for s in d.shapes where s.kind == .grade {
+            let ink = idle.contains(s.id) ? self.ink.withAlphaComponent(0.4) : self.ink
             let c = toScreen(s.a), corners = [c, CGPoint(x: c.x - 8, y: c.y - 13), CGPoint(x: c.x + 8, y: c.y - 13)], on = active.contains(s.id)
             paperColor.setFill()
             polygon(corners).fill()
@@ -359,7 +361,7 @@ struct Renderer {
                 path.stroke()
             }
             // A selected mark's words come with its sizes, where they can be typed over.
-            if !on { label(groundWords(s), at: beside(s), beside: true, typing: false, color: ink) }
+            if !on { label(idle.contains(s.id) ? "not used" : groundWords(s), at: beside(s), beside: true, typing: false, color: ink) }
         }
     }
 

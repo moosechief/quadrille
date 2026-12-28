@@ -468,8 +468,23 @@ enum ClaudeTools {
     }
 
     private static func setGround(_ a: [String: Any], in d: inout Drawing) throws {
+        if let flat = a["level_areas"] as? [[String: Any]] {
+            for f in flat {
+                let name = (f["area"] as? String ?? "").lowercased(), found = d.areas(beside: d.rooms).filter { $0.name.lowercased() == name }
+                guard found.count == 1, let area = found.first?.shape else { throw Refusal("Nothing was changed. There is no single area called \"\(name)\" on the main floor.") }
+                guard area.style == .dotted else { throw Refusal("Nothing was changed. \(found[0].name) is a floor area. Only landscape can be levelled.") }
+                let old = d.pads.filter { $0.area.id == area.id }.map(\.mark)
+                if old.contains(where: \.locked) { throw Refusal("Nothing was changed. The person locked a ground mark.") }
+                try keepSettled(old, a)
+                d.delete(Set(old.map(\.id)))
+                guard let below = try length(f, "below", signed: true) else { continue }
+                guard d.landscape(at: area.heart)?.id == area.id else { throw Refusal("Nothing was changed. Another landscape area lies over the middle of \(found[0].name).") }
+                d.add([.grade(at: area.heart, below: below)])
+            }
+            if a["marks"] == nil { return }
+        }
         guard let list = a["marks"] as? [[String: Any]], list.count <= 2 else { throw Refusal("Nothing was changed. Give marks as a list of one or two, or an empty list for level ground at the main floor.") }
-        let old = d.shapes.filter { $0.kind == .grade }
+        let old = d.grades
         if old.contains(where: \.locked) { throw Refusal("Nothing was changed. The person locked a ground mark.") }
         try keepSettled(old, a)
         let new = try list.map { m -> Shape in
@@ -477,7 +492,9 @@ enum ClaudeTools {
             return .grade(at: Point(try place(m, "x"), try place(m, "y")), below: v)
         }
         if new.count == 2, (new[0].a - new[1].a).length < 12 { throw Refusal("Nothing was changed. The two marks have to be at least 1 ft apart.") }
-        d.shapes.removeAll { $0.kind == .grade }
+        let inside = new.compactMap { d.landscape(at: $0.a) }
+        if let area = inside.first { throw Refusal("Nothing was changed. One of those marks is inside a landscape area\(d.areas(beside: d.rooms).first { $0.shape.id == area.id }.map { ", " + $0.name } ?? ""), where it would level only that. Use level_areas for it, or put the mark elsewhere.") }
+        d.delete(Set(old.map(\.id)))
         d.add(new)
     }
 
@@ -594,11 +611,17 @@ enum ClaudeTools {
             openingLines.append(line + settled(o))
         }
         let main = editor.floors.main, marks = house[main].grades
+        var levelled: [String] = []
+        for p in house[main].pads {
+            let name = house[main].areas(beside: house[main].rooms).first { $0.shape.id == p.area.id }?.name ?? ""
+            levelled.append("\n\(name.isEmpty ? "An unnamed landscape area" : name) is level, \(abs(p.mark.lift) < 0.01 ? "even with \(editor.floors[main].name)" : size(abs(p.mark.lift)) + (p.mark.lift > 0 ? " below " : " above ") + editor.floors[main].name), with a straight step where the ground around it is higher or lower." + settled(p.mark))
+        }
         if main > 0 || !marks.isEmpty {
             let said = marks.map { "\(abs($0.lift) < 0.01 ? "level with it" : size(abs($0.lift)) + ($0.lift > 0 ? " below it" : " above it")) at \(at($0.a))" + settled($0) }
             out.append("\nGround, measured from \(editor.floors[main].name): " + (said.isEmpty ? "level, just under that floor" : said.joined(separator: "; ") + (marks.count > 1 ? "; an even slope through both" : "; level all around"))
                 + (i < main ? ". This floor is a basement." : "."))
         }
+        out += levelled
         out.append("\nRooms, by clear inside size (east-west x north-south):" + (rooms.isEmpty ? " none" : ""))
         for r in rooms {
             out.append("- \(called(r)): \(size(r.width)) x \(size(r.depth)), \(u.formatArea(r.area)), northwest inside corner \(at(r.min))"

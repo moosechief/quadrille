@@ -668,6 +668,15 @@ public final class Editor: ObservableObject {
     func addGrade(at p: Point) {
         finishText()
         go(to: floors.main)
+        if let area = drawing.landscape(at: p) {
+            // Inside a dotted shape, it levels just that shape, starting from how high the ground is here.
+            tool = .select
+            if let there = drawing.pads.first(where: { $0.area.id == area.id }) { selection = [there.mark.id]; return }
+            let mark = Shape.grade(at: p, below: Solids.groundBelow(floors.map(\.drawing), main: floor, at: p))
+            edit { $0.add([mark]) }
+            selection = [mark.id]
+            return
+        }
         let marks = drawing.grades, near = marks.min { ($0.a - p).length < ($1.a - p).length }
         tool = .select
         if let near, marks.count > 1 || (near.a - p).length < 12 {

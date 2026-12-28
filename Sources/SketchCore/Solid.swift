@@ -54,7 +54,7 @@ public struct Solids {
     var blocks: [Block] = []
     /// The ground around a basement, which keeps out the real sun even where it is cut away.
     private(set) var earthBlocks: [Block] = []
-    private var grade = Grade(), holes: [[Half]] = []
+    private var terrain = Terrain(), cellars: [(planes: [Half], low: Double)] = [], away: [[Half]] = []
     /// Roofs stand apart, because they can be hidden and still keep the sun out.
     private(set) var roofBlocks: [Block] = []
     /// How high each floor shown is, and its plan with any A-frame closing the sides.
@@ -119,8 +119,8 @@ public struct Solids {
         let skylights = Dictionary(grouping: house.flatMap(\.shapes).filter { $0.kind == .skylight && $0.host != nil }) { $0.host! }
         var landscape: [Shape] = [], floors: [Slab] = [], decks: [Slab] = []
         // By itself, a floor with others under it just stands on something flat.
-        let real = shown.lowerBound == 0 && house.indices.contains(main) && (main > 0 || !house[main].grades.isEmpty)
-        if real { s.grade = Self.grade(house[main], level: levels[main], slab: slabs[main]) }
+        let real = shown.lowerBound == 0 && house.indices.contains(main) && (main > 0 || house[main].hasGround)
+        if real { s.terrain = Self.terrain(house[main], level: levels[main], slab: slabs[main]) }
         var upper: Set<UUID> = [], ceiling = 0.0, wallIDs: Set<UUID> = []
         for i in shown {
             let d = met[i].filled.raised(to: frames(i), level: levels[i], under: met[(i + 1)...].map(\.filled)), base = levels[i]
@@ -142,7 +142,7 @@ public struct Solids {
             let stairs = i > 0 ? house[i - 1].shapes.filter { $0.kind == .stairs && $0.isDrawable } : []
             s.addFloor(outlines, thickness: slabs[i], openings: stairs, at: base)
             floors += outlines.map { Slab(loop: $0, top: base, low: base - slabs[i]) }
-            if real, i == 0 { for o in outlines { s.addFoundation(o, under: base - slabs[i], s.grade) } }
+            if real, i == 0 { for o in outlines { s.addFoundation(o, under: base - slabs[i], s.terrain) } }
             for a in areas ? house[i].areaShapes : [] {
                 if a.style == .dotted { landscape.append(a); continue }
                 let loop = a.loop, sides = loop + zip(loop, loop.dropFirst() + loop.prefix(1)).map { ($0 + $1) * 0.5 }
@@ -150,7 +150,7 @@ public struct Solids {
                 if !outlines.contains(where: { o in sides.allSatisfy { Shape(polygon: o).contains($0, slop: 0.01) } }) {
                     s.addFloor([loop], thickness: slabs[i], openings: stairs, at: base, round: a.kind == .ellipse)
                     decks.append(Slab(loop: loop, top: base, low: base - slabs[i]))
-                    if real, i == 0 { s.addFoundation(loop, under: base - slabs[i], s.grade, round: a.kind == .ellipse) }
+                    if real, i == 0 { s.addFoundation(loop, under: base - slabs[i], s.terrain, round: a.kind == .ellipse) }
                 }
                 s.mark(a, on: Grade(z: base))
             }
@@ -184,8 +184,8 @@ public struct Solids {
         } + Array(repeating: [], count: above.count)
         s.addRoofs(above, beside: upstairs, skylights, show: view)
         s.addGround(landscape, around: Array(house[shown]), real ? (floors, decks) : nil, open: groundView == .cutaway, lit: light != nil)
-        for a in landscape { s.mark(a, on: s.grade, inGround: true) }
-        if names { for i in shown { s.addNames(house, floor: i, at: levels[i], ground: s.grade) } }
+        for a in landscape { s.markGround(a) }
+        if names { for i in shown { s.addNames(house, floor: i, at: levels[i], ground: s.terrain) } }
         for i in s.faces.indices where !s.faces[i].isGlass && !s.faces[i].isInk {
             let f = s.faces[i]
             s.faces[i].sunlight = max(0, f.normal.dot(s.sun))
@@ -333,10 +333,10 @@ public struct Solids {
         let x = flat.map(\.x) + (built.map { [$0.lo.x, $0.hi.x] } ?? []), y = flat.map(\.y) + (built.map { [$0.lo.y, $0.hi.y] } ?? [])
         guard let x0 = x.min(), let x1 = x.max(), let y0 = y.min(), let y1 = y.max() else { return }
         let span = max(x1 - x0, y1 - y0)
-        if house == nil { grade = Grade(z: z0) }
+        if house == nil { terrain = Terrain(base: Grade(z: z0)) }
         // A hair lower than the lowest things, which may be flat themselves.
-        grade.z -= span * 1e-4
-        let g = grade
+        terrain.lower(by: span * 1e-4)
+        let land = terrain, g = land.base
         // How far the house stands out of the ground, where it stands out most.
         let high = max(0, z1 - (built.map { b in [Point(b.lo.x, b.lo.y), Point(b.hi.x, b.lo.y), Point(b.hi.x, b.hi.y), Point(b.lo.x, b.hi.y)].map(g.height).min()! } ?? z1))
         // The light that follows the viewer throws shadows every way in turn.
@@ -356,7 +356,7 @@ public struct Solids {
         let walls = drawn.flatMap(\.shapes).filter { $0.kind == .wall }.flatMap(\.corners)
         let px = walls.isEmpty ? [x0, x1] : walls.map(\.x), py = walls.isEmpty ? [y0, y1] : walls.map(\.y)
         let pivot = Point3((px.min()! + px.max()!) / 2, (py.min()! + py.max()!) / 2, 0)
-        var all = usual.map(g.on)
+        var all = usual.map(g.on) + land.pads.flatMap { pad in pad.outline.map(pad.grade.on) }
         if let b = built { for x in [b.lo.x, b.hi.x] { for y in [b.lo.y, b.hi.y] { for z in [b.lo.z, b.hi.z] { all.append(Point3(x, y, z)) } } } }
         let seen = (0..<4).flatMap { t in let s = Solids(turn: t); return all.map { Face.project(s.spin($0 - pivot)) } }
         let top = seen.map(\.y).min()!, bottom = seen.map(\.y).max()!
@@ -365,76 +365,103 @@ public struct Solids {
         let slabs = (house?.floors ?? []) + (house?.decks ?? [])
         func pieces(_ loop: [Point]) -> [[Point]] { Self.convexPieces(loop).map { $0.map { loop[$0] } } }
         // No ground inside the house.
-        holes = slabs.flatMap { s in pieces(s.loop).map { Self.upright($0) + [g.higher(than: s.low + 0.01)] } }
-        let dug = holes
+        cellars = slabs.flatMap { s in pieces(s.loop).map { (Self.upright($0), s.low + 0.01) } }
+        let dug = cellars.map { $0.planes + [Half(Point3(0, 0, -1), -$0.low)] }
         // Whole ground hides the outside of the house under it, and all of a floor that is buried to its ceiling.
         // The rooms of any other can show through its windows. By itself, a basement is open from above.
-        if let floors = house?.floors, let up = floors.map(\.top).max(), !(open && isBuried(floors, g)), floors.contains(where: { s in s.top == up && s.loop.allSatisfy { g.height($0) < up + 1 } }) {
-            let over = [spin(g.above)], insides = slabs.flatMap { pieces($0.loop).map(Self.upright) }
-            faces = faces.compactMap { f in
+        if let floors = house?.floors, let up = floors.map(\.top).max(), !(open && isBuried(floors, land)), floors.contains(where: { s in s.top == up && land.heights(around: s.loop).allSatisfy { $0 < up + 1 } }) {
+            let insides = slabs.flatMap { pieces($0.loop).map(Self.upright) }
+            faces = faces.flatMap { f -> [Face] in
                 let mid = unspin(f.points.reduce(Point3(0, 0, 0), +) * (1 / Double(f.points.count))), out = mid + unspin(f.normal)
                 let ceiling = floors.filter { $0.low > mid.z - 0.01 }.min { $0.low < $1.low }
-                let isDeep = ceiling.map { c in c.loop.allSatisfy { g.height($0) > c.low - 1 } } ?? false
-                guard isDeep || !insides.contains(where: { $0.allSatisfy { $0(out) <= 0 } }) else { return f }
-                guard let s = Sheet(points: f.points, edges: f.edges).within(over, edge: false) else { return nil }
-                var f = f
-                (f.points, f.edges) = (s.points, s.edges)
-                return f
+                let isDeep = ceiling.map { c in land.heights(around: c.loop).allSatisfy { $0 > c.low - 1 } } ?? false
+                guard isDeep || !insides.contains(where: { $0.allSatisfy { $0(out) <= 0 } }) else { return [f] }
+                // What the ground just in front of it leaves in view.
+                let whole = Sheet(points: f.points.map(unspin), edges: f.edges), n = unspin(f.normal)
+                return land.split(whole, nudge: Point3(n.x, n.y, 0)).compactMap { s, g in
+                    guard let s = s.within([g.above], edge: false) else { return nil }
+                    var f = f
+                    (f.points, f.edges) = (s.points.map(spin), s.edges)
+                    return f
+                }
             }
         }
         let id = UUID(), first = faces.count
-        if let floors = house?.floors, let low = slabs.map(\.low).min(), floors.contains(where: { s in s.loop.contains { g.height($0) > s.top + 1 } }) {
+        if let floors = house?.floors, let low = slabs.map(\.low).min(), floors.contains(where: { s in land.heights(around: s.loop).contains { $0 > s.top + 1 } }) {
             // The sides of the ground, down to the bottom of the basement.
-            let hi = loop.map(g.height).max()! + 1, rim = Self.upright(loop)
+            let hi = max(loop.map(g.height).max()!, land.pads.map(\.z).max() ?? -.infinity) + 1, rim = Self.upright(loop)
             func side(_ p: Point, _ q: Point, _ out: Point, _ edges: [Bool], less: [[Half]]) {
-                guard let s = Sheet(points: [Point3(p, low), Point3(q, low), Point3(q, hi), Point3(p, hi)], edges: edges).within([g.below] + rim) else { return }
-                for s in less.reduce([s], { all, h in all.flatMap { $0.minus(h) } }) {
+                guard let s = Sheet(points: [Point3(p, low), Point3(q, low), Point3(q, hi), Point3(p, hi)], edges: edges).within(rim) else { return }
+                let under = land.split(s).compactMap { s, g in s.within([g.below]) }
+                for s in less.reduce(under, { all, h in all.flatMap { $0.minus(h) } }) {
                     let s = Self.turned(s, toward: Point3(out, 0))
                     place(s.points, s.edges, id)
                 }
             }
-            var away: [[Half]] = []
-            if open, isBuried(floors, g) {
-                let near = nearSide(floors.filter { s in s.loop.contains { g.height($0) > s.top + 1 } }, reach: 2 * span + 4 * m), n = unspin(Point3(1, 1, 0))
+            if open, isBuried(floors, land) {
+                let near = nearSide(floors.filter { s in land.heights(around: s.loop).contains { $0 > s.top + 1 } }, reach: 2 * span + 4 * m), n = unspin(Point3(1, 1, 0))
                 away = pieces(near.region).map(Self.upright)
                 // Where the earth is no deeper than the basement's own floor, its edge is line enough.
                 for (p, q) in zip(near.line, near.line.dropFirst()) where max(g.height(p), g.height(q)) - low > 14 { side(p, q, Point(n.x, n.y), [true, false, true, false], less: dug) }
             }
-            holes += away
             for (p, q) in zip(loop, loop.dropFirst() + loop.prefix(1)) { side(p, q, Point(q.y - p.y, p.x - q.x), [true, true, true, true], less: away) }
             for i in first..<faces.count { faces[i].isEarth = true }
         }
         let surface = faces.count
-        for s in cutGround(Sheet(points: loop.map(g.on), edges: [false, false, false, false]), edge: true) { place(s.points, s.edges, id) }
+        for (whole, g) in land.lay(loop, [false, false, false, false], lips: true) { for s in cutGround(whole, on: g, edge: true) { place(s.points, s.edges, id) } }
         for i in surface..<faces.count { faces[i].isGround = true }
+        let step = faces.count
+        for (whole, out) in land.steps(beside: slabs.map(\.loop)) {
+            for s in (dug + away).reduce([whole], { all, h in all.flatMap { $0.minus(h) } }) {
+                let s = Self.turned(s, toward: Point3(out, 0))
+                place(s.points, s.edges, id)
+            }
+        }
+        for i in step..<faces.count { faces[i].isEarth = true }
 
         // Real sun can't come through the ground, which goes on far past the edge of the picture.
         guard lit, let low = slabs.map(\.low).min() else { return }
         let far = 40 * max(12, loop.map(g.height).max()! - low), wide = [Point(x0 - far, y0 - far), Point(x1 + far, y0 - far), Point(x1 + far, y1 + far), Point(x0 - far, y1 + far)]
         let left = slabs.flatMap { pieces($0.loop) }.reduce([wide]) { all, h in all.flatMap { Self.cut(h, from: $0) } }
-        for p in left {
-            let b = Block(loop: p.map(flatSpin), from: min(low, p.map(g.height).min()!) - 1, to: p.map(g.height).max()!, cuts: [spin(g.below)])
-            if !b.isEmpty { earthBlocks.append(b) }
+        func bury(_ pieces: [[Point]], _ g: Grade) {
+            for p in pieces {
+                let b = Block(loop: p.map(flatSpin), from: min(low, p.map(g.height).min()!) - 1, to: p.map(g.height).max()!, cuts: [spin(g.below)])
+                if !b.isEmpty { earthBlocks.append(b) }
+            }
         }
+        bury(land.pads.flatMap(\.pieces).reduce(left) { all, h in all.flatMap { Self.cut(h, from: $0) } }, g)
+        for pad in land.pads { bury(slabs.flatMap { pieces($0.loop) }.reduce(pad.pieces) { all, h in all.flatMap { Self.cut(h, from: $0) } }, pad.grade) }
     }
 
     /// What is left of something lying on the ground, outside the house and past the break.
-    private func cutGround(_ s: Sheet, edge: Bool) -> [Sheet] { holes.reduce([s]) { all, h in all.flatMap { $0.minus(h, edge: edge) } } }
+    private func cutGround(_ s: Sheet, on g: Grade, edge: Bool) -> [Sheet] { (cellars.map { $0.planes + [g.higher(than: $0.low)] } + away).reduce([s]) { all, h in all.flatMap { $0.minus(h, edge: edge) } } }
 
-    mutating func addName(_ name: FlatName, _ box: [Point3], _ id: UUID, inGround: Bool) {
+    mutating func addName(_ name: FlatName, _ box: [Point3], _ id: UUID, inGround g: Grade?) {
         let from = faces.count, s = Sheet(points: box, edges: [false, false, false, false])
-        for s in inGround ? cutGround(s, edge: false) : [s] { place(s.points, s.edges, id) }
+        for s in g.map({ cutGround(s, on: $0, edge: false) }) ?? [s] { place(s.points, s.edges, id) }
         for i in from..<faces.count { faces[i].name = name }
     }
 
     /// The outline of an area, flat on what it lies on.
-    private mutating func mark(_ s: Shape, on g: Grade, inGround: Bool = false) {
+    private mutating func mark(_ s: Shape, on g: Grade) {
         let loop = s.loop, n = loop.count, from = faces.count
         for t in Self.convexPieces(loop) {
             let whole = Sheet(points: t.map { g.on(loop[$0]) }, edges: t.indices.map { (t[($0 + 1) % t.count] - t[$0] + n) % n == 1 })
-            for p in inGround ? cutGround(whole, edge: false) : [whole] { place(p.points, p.edges, s.id) }
+            place(whole.points, whole.edges, s.id)
         }
         for i in from..<faces.count { faces[i].mark = Face.Mark(loop: loop.map { spin(g.on($0)) }, style: s.style) }
+    }
+
+    /// The outline of an area outside, following the ground from one level to another.
+    private mutating func markGround(_ s: Shape) {
+        let loop = s.loop, n = loop.count
+        for t in Self.convexPieces(loop) {
+            for (whole, g) in terrain.lay(t.map { loop[$0] }, t.indices.map { (t[($0 + 1) % t.count] - t[$0] + n) % n == 1 }) {
+                let from = faces.count
+                for p in cutGround(whole, on: g, edge: false) { place(p.points, p.edges, s.id) }
+                for i in from..<faces.count { faces[i].mark = Face.Mark(loop: loop.map { spin(g.on($0)) }, style: s.style) }
+            }
+        }
     }
 
     func spin(_ p: Point3) -> Point3 {

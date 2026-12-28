@@ -79,7 +79,8 @@ public struct Drawing: Codable, Equatable {
         tidy(from: self)
     }
 
-    public mutating func delete(_ ids: Set<UUID>) {
+    public mutating func delete(_ some: Set<UUID>) {
+        let ids = withMarks(some)
         shapes.removeAll { ids.contains($0.id) }
         tidy(from: self)
     }
@@ -185,8 +186,8 @@ public struct Drawing: Codable, Equatable {
     /// Moves shapes; ends of other walls that touch a moved wall follow, unless detached.
     /// A lone joined wall moves only sideways, so its neighbours stay straight.
     /// Doors and windows slide along their wall.
-    public mutating func move(_ ids: Set<UUID>, by raw: Point, detached: Bool = false) {
-        let before = self
+    public mutating func move(_ some: Set<UUID>, by raw: Point, detached: Bool = false) {
+        let before = self, ids = withMarks(some)
         let moving = shapes.filter { ids.contains($0.id) && $0.isLinear }
         func follows(_ p: Point, _ kind: Shape.Kind) -> Bool {
             !detached && moving.contains { $0.kind == kind && p.distance(toSegment: $0.a, $0.b) < 0.001 }
@@ -259,8 +260,8 @@ public struct Drawing: Codable, Equatable {
         tidy(from: before)
     }
 
-    public mutating func rotate(_ ids: Set<UUID>, by angle: Double, around c: Point) {
-        let before = self
+    public mutating func rotate(_ some: Set<UUID>, by angle: Double, around c: Point) {
+        let before = self, ids = withMarks(some)
         for i in shapes.indices where ids.contains(shapes[i].id) && !shapes[i].isOpening && shapes[i].kind != .loft && shapes[i].kind != .skylight { shapes[i].rotate(by: angle, around: c) }
         tidy(from: before)
     }

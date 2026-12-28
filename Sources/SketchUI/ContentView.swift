@@ -51,7 +51,7 @@ struct ContentView: View {
         case .wall, .line: return "Drag to draw a \(editor.tool.rawValue). Then type its size, like \(example), and press Return."
         case .stairs: return "Click for stairs of the usual size, or drag from the bottom step to the top one."
         case .roof: return "Draw some walls first. Then click inside them to put a roof on."
-        case .grade: return "Click a spot outside the house. Then type how far the ground there is below the main floor, like 4'."
+        case .grade: return "Click a spot outside the house. Then type how far the ground there is below the main floor, like 4'. Inside a dotted shape, it levels just that shape."
         case .rectangle, .ellipse: return "Drag to draw. Then type its width, press Tab, and type its depth."
         case .polygon: return "Click each corner. Click the first one again to finish."
         case .text: return nil
@@ -372,7 +372,7 @@ private struct SelectionPanel: View {
                 .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         if editor.isArea(s) {
-            Text("\(editor.units.formatArea(s.size)) of \(s.style == .dashed ? "floor, level with this one" : "ground"). Write inside it to name it.")
+            Text("\(editor.units.formatArea(s.size)) of \(s.style == .dashed ? "floor, level with this one" : "ground"). Write inside it to name it.\(s.style == .dotted ? " Put a ground mark inside it to make it level." : "")")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if s.kind == .window {
@@ -413,6 +413,10 @@ private struct SelectionPanel: View {
 
     private var groundNote: String {
         let marks = editor.drawing.grades, floor = editor.floors[editor.floor].name
+        if let id = editor.selected?.id {
+            if editor.drawing.pads.contains(where: { $0.mark.id == id }) { return "This dotted shape is level, this far below \(floor). The ground around it keeps its own slope." }
+            if editor.drawing.idleMarks.contains(id) { return "This mark does nothing, because others already set the ground here. Drag it into a dotted shape to make that level." }
+        }
         guard marks.count > 1 else { return "The ground is this far below \(floor) all the way around. Mark a second spot to make a slope." }
         let drop = abs(marks[0].lift - marks[1].lift), run = (marks[0].a - marks[1].a).length
         if run < 12 { return "The two marks are too close together to make a slope." }

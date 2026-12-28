@@ -181,6 +181,17 @@ extension Renderer {
             if dashed { path.setLineDash([6, 5], count: 2, phase: 0) }
             path.stroke()
         }
+        /// The ground from one end to the other, stepping to each level place on the way.
+        func surface(_ l: Point, _ r: Point, _ steps: [(x0: Double, x1: Double, y: Double)]) -> [Point] {
+            func on(_ x: Double) -> Point { Point(x, l.y + (r.y - l.y) * (x - l.x) / (r.x - l.x)) }
+            var all = [l]
+            for (i, s) in steps.enumerated() {
+                if i == 0 || s.x0 - steps[i - 1].x1 > 0.1 { all.append(on(s.x0)) }
+                all += [Point(s.x0, s.y), Point(s.x1, s.y)]
+                if i == steps.count - 1 || steps[i + 1].x0 - s.x1 > 0.1 { all.append(on(s.x1)) }
+            }
+            return all + [r]
+        }
         func words(_ s: String, _ p: Point) { label(s, at: CGPoint(x: up(p).x + 4, y: up(p).y), beside: true, typing: false, color: ink.withAlphaComponent(0.55)) }
 
         if let (a, b) = e.ground {
@@ -188,9 +199,10 @@ extension Renderer {
             let slope = (b.y - a.y) / max(b.x - a.x, 1), far = size.width / zoom + e.width
             let (l, r) = (Point(a.x - far, a.y - slope * far), Point(b.x + far, b.y + slope * far)), deep = min(l.y, r.y) - size.height / zoom - 1000
             ink.withAlphaComponent(e.isOutside ? 0.08 : 0.04).setFill()
-            polygon([l, r, Point(r.x, deep), Point(l.x, deep)].map(up)).fill()
+            let top = surface(l, r, e.groundSteps)
+            polygon((top + [Point(r.x, deep), Point(l.x, deep)]).map(up)).fill()
             ink.withAlphaComponent(0.5).setStroke()
-            line([l, r], 1.25)
+            line(top, 1.25)
             words("ground", Point(b.x + 12 / zoom, b.y + slope * 12 / zoom + 12 / zoom))
         }
         faint.setStroke()
