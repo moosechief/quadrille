@@ -121,6 +121,13 @@ public final class Editor: ObservableObject {
     @Published var tape: (from: Point, to: Point)?
     /// Set while the 3/4 view is showing.
     @Published var peek: Peek?
+    /// Set while one wall is seen straight on. The view of the plan waits here until then.
+    @Published private(set) var facing: WallFace?
+    private var planView = (origin: Point(0, 0), zoom: 1.0)
+    /// Lines the pointer has caught on in the wall view.
+    @Published var caught: [Caught] = []
+    struct Caught: Equatable { var isUpright: Bool, at: Double }
+    var elevation: Elevation? { facing.flatMap { Elevation(floors.map(\.drawing), main: floors.main, floor: floor, face: $0) } }
     struct Peek: Equatable { var corner = 0; var allFloors = false }
     /// The real sun in the 3/4 view; without a time, the light follows the viewer.
     @Published var sunTime: Daylight.Time?
@@ -165,7 +172,7 @@ public final class Editor: ObservableObject {
         set { floors[floor].drawing = newValue }
     }
     var units: UnitSystem { setup.units }
-    var tools: [Tool] { Tool.all(for: setup.project) }
+    var tools: [Tool] { facing == nil ? Tool.all(for: setup.project) : [.select, .hand, .door, .window] }
     var grid: Grid { Grid(pointsPerInch: zoom, units: units) }
     var snapper: Snapper {
         plainSnapper.catching(floor > 0 && setup.hasWalls ? Solids.loftGuides(floors.map(\.drawing), floor: floor, thickness: setup.wallThickness) : ([], []))
@@ -227,6 +234,7 @@ public final class Editor: ObservableObject {
         setup = chosen
         loading = false
         choosing = nil
+        facing = nil
         tool = chosen.hasWalls ? .wall : .line
         zoom = 16 / chosen.square
         origin = Point(-20 * chosen.square, -12 * chosen.square)
@@ -247,7 +255,7 @@ public final class Editor: ObservableObject {
                 ($0.a, $0.b) = (c - size * 0.5, c + size * 0.5)
             }
         }
-        (undoStack, redoStack, selection, typing, draft, placing) = ([], [], [], nil, nil, [])
+        (undoStack, redoStack, selection, typing, draft, placing, facing) = ([], [], [], nil, nil, [], nil)
         tool = .select
         if canvasSize == .zero { fitWhenShown = true } else { zoomToFit() }
     }
@@ -275,11 +283,53 @@ public final class Editor: ObservableObject {
     }
 
     func zoomToFit() {
+        if let e = elevation {
+            guard canvasSize.width > 0 else { return }
+            let ground = e.ground.map { min($0.0.y, $0.1.y) } ?? 0, low = max(min(0, ground), -e.height), top = e.height
+            let across = max(canvasSize.width - 320, 100), down = max(canvasSize.height - 240, 100)
+            zoom = min(1600, max(0.02, min(across / max(e.width, 1), down / max(top - low, 1))))
+            origin = Point(e.width / 2 - canvasSize.width / 2 / zoom, -(top + low) / 2 - canvasSize.height / 2 / zoom)
+            return
+        }
         guard let (lo, hi) = drawing.bounds(of: Set(drawing.shapes.map(\.id))), canvasSize.width > 0 else { return }
         let across = max(canvasSize.width - 160, 100), down = max(canvasSize.height - 200, 100)
         zoom = min(1600, max(0.02, min(across / max(hi.x - lo.x, 0.1), down / max(hi.y - lo.y, 0.1))))
         origin = Point((lo.x + hi.x) / 2 - canvasSize.width / 2 / zoom, (lo.y + hi.y) / 2 - canvasSize.height / 2 / zoom)
     }
+
+    // MARK: One wall, straight on
+
+    /// Turns to face a wall, or the wall a door or window is in.
+    func face(_ s: Shape, near p: Point? = nil) {
+        guard setup.hasWalls, let wall = s.kind == .wall ? s : s.host.flatMap({ drawing[$0] }), wall.length > 0 else { return }
+        let new = Elevation.face(wall, floors.map(\.drawing), floor: floor, near: p ?? s.center)
+        // Along an A-frame there is no wall, only the slope.
+        guard Elevation(floors.map(\.drawing), main: floors.main, floor: floor, face: new) != nil else { return NSSound.beep() }
+        finishText()
+        if facing == nil { planView = (origin, zoom) }
+        (facing, tool, typing) = (new, .select, nil)
+        selection = s.isOpening ? [s.id] : []
+        zoomToFit()
+    }
+
+    func stopFacing() {
+        guard facing != nil else { return }
+        (facing, draft, typing, caught, tool) = (nil, nil, nil, [], .select)
+        (origin, zoom) = planView
+    }
+
+    /// Whether another wall or side takes the place of this one.
+    private func turn(to new: WallFace?) {
+        guard let new, facing != nil else { return }
+        (facing, selection, typing) = (new, [], nil)
+        zoomToFit()
+    }
+    func turn(_ way: Int) {
+        guard let facing else { return }
+        let all = Elevation.neighbors(floors.map(\.drawing), main: floors.main, floor: floor, of: facing)
+        if all.count > 1 { turn(to: all[(way + all.count) % all.count]) }
+    }
+    func turnAround() { turn(to: facing.map { WallFace($0.wall, side: -$0.side, near: $0.near) }) }
 
     // MARK: Changes
 
@@ -297,6 +347,7 @@ public final class Editor: ObservableObject {
         fitLofts(from: old)
         guard old != floors else { return }
         record(Snapshot(floors: old, floor: floor))
+        if facing != nil, elevation == nil { stopFacing() }
     }
 
     private func fitLofts(from old: [Floor], rescaled: Bool = false) {
@@ -348,6 +399,7 @@ public final class Editor: ObservableObject {
         (floors, floor) = (s.floors, s.floor)
         (typing, polygon, tape) = (nil, [], nil)
         selection = selection.filter { drawing[$0] != nil }
+        if facing != nil, elevation == nil { stopFacing() }
     }
 
     // MARK: Floors
@@ -355,11 +407,13 @@ public final class Editor: ObservableObject {
     func go(to i: Int) {
         guard floors.indices.contains(i), i != floor else { return }
         finishText()
+        stopFacing()
         (floor, selection, typing, polygon, tape) = (i, [], nil, [], nil)
     }
 
     func addFloor(above: Bool, name given: String? = nil) {
         finishText()
+        stopFacing()
         let before = Snapshot(floors: floors, floor: floor), at = above ? floors.count : 0
         let used = Set(floors.map(\.name))
         let name = given ?? (above ? (1...).lazy.map { "Floor \($0)" }.first { !used.contains($0) }!
@@ -383,6 +437,7 @@ public final class Editor: ObservableObject {
 
     func deleteFloor(_ i: Int) {
         guard floors.count > 1 else { return }
+        stopFacing()
         let before = Snapshot(floors: floors, floor: floor), current = floors[floor].id
         floor = 0
         floors.remove(at: i)
@@ -404,7 +459,7 @@ public final class Editor: ObservableObject {
 
     func selectAll() {
         tool = .select
-        selection = Set(drawing.shapes.map(\.id))
+        selection = Set(elevation?.openings.map(\.id) ?? drawing.shapes.map(\.id))
     }
 
     func deleteSelection() {
@@ -426,6 +481,15 @@ public final class Editor: ObservableObject {
 
     func duplicate() {
         guard !selection.isEmpty else { return }
+        if let e = elevation, let s = selected, let b = e.box(of: s) {
+            // Beside the first one, on whichever side has room.
+            let step = b.width + grid.step
+            guard let to = [step, -step, b.width, -b.width].map({ b.moved($0, 0) }).first(where: e.holds), var new = Drawing.copies(of: [s]).first else { return NSSound.beep() }
+            new.host = s.host
+            edit { d in d.add([new]); e.put(new.id, at: to, in: &d) }
+            selection = [new.id]
+            return
+        }
         let step = grid.step * 2
         // A copied wall brings its doors and windows.
         insert(drawing.shapes.filter { selection.contains($0.id) || $0.host.map(selection.contains) ?? false }, offset: Point(step, step))
@@ -480,6 +544,7 @@ public final class Editor: ObservableObject {
 
     func togglePeek() {
         finishText()
+        stopFacing()
         peek = peek == nil ? Peek(allFloors: floors.count > 1) : nil
         (typing, polygon, tape, aimingSun) = (nil, [], nil, false)
         focusCanvas()
@@ -509,6 +574,11 @@ public final class Editor: ObservableObject {
 
     func nudge(_ dx: Double, _ dy: Double) {
         let g = grid.snap
+        if let e = elevation {
+            return edit { d in
+                for o in e.openings where movable.contains(o.id) { e.put(o.id, at: e.fit(o.box.moved(dx * g, d[o.id]?.kind == .door ? 0 : -dy * g), from: o.box), in: &d) }
+            }
+        }
         edit { $0.move(movable, by: Point(dx * g, dy * g)) }
     }
 
@@ -585,6 +655,10 @@ public final class Editor: ObservableObject {
             return
         }
         set(t.dimension, to: value)
+        if facing != nil {
+            typing = !moveToNext ? nil : t.dimension == .width ? Typing(dimension: .height, text: "") : t.dimension == .height && selected?.kind == .window ? Typing(dimension: .sill, text: "") : nil
+            return
+        }
         typing = moveToNext && t.dimension == .width && selected?.isBox == true && selected?.kind != .loft ? Typing(dimension: .depth, text: "") : nil
     }
 

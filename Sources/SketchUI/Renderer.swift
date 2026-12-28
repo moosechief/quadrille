@@ -238,7 +238,7 @@ struct Renderer {
     }
 
     /// Settled shapes get a clean outline; on rough ones every side is its own pencil line.
-    private func stroke(_ s: Shape, _ color: NSColor, _ width: Double) {
+    func stroke(_ s: Shape, _ color: NSColor, _ width: Double) {
         color.setStroke()
         // Dashes are gone over once: two loose passes would fill in each other's gaps.
         let passes = s.style == .solid ? 2 : 1

@@ -6,7 +6,12 @@ struct ContentView: View {
 
     var body: some View {
         Canvas(editor: editor)
-            .overlay(alignment: .top) { toolbar.padding(12) }
+            .overlay(alignment: .top) {
+                HStack(spacing: 8) {
+                    toolbar
+                    if editor.facing != nil { WallBar(editor: editor) }
+                }.padding(12)
+            }
             .overlay(alignment: .topLeading) {
                 if !editor.selection.isEmpty && editor.draft == nil {
                     SelectionPanel(editor: editor).padding(12).padding(.top, 52)
@@ -16,7 +21,7 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottomLeading) { paperBar.padding(12) }
             .overlay(alignment: .bottomTrailing) {
-                if editor.setup.hasWalls || editor.floors.count > 1 { FloorList(editor: editor).padding(12) }
+                if editor.facing == nil, editor.setup.hasWalls || editor.floors.count > 1 { FloorList(editor: editor).padding(12) }
             }
             .overlay {
                 if let hint {
@@ -134,6 +139,24 @@ private struct PartIcon: SwiftUI.Shape {
             })
         }
         return path
+    }
+}
+
+/// Which wall is in view, and the way to the next one.
+private struct WallBar: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button { editor.turn(-1); editor.focusCanvas() } label: { Image(systemName: "chevron.left") }.help("Previous wall (←)").accessibilityLabel("Previous wall")
+            Text(editor.elevation?.title ?? "").lineLimit(1).frame(minWidth: 110)
+            Button { editor.turn(1); editor.focusCanvas() } label: { Image(systemName: "chevron.right") }.help("Next wall (→)").accessibilityLabel("Next wall")
+            Divider().frame(height: 16)
+            Button("Other Side") { editor.turnAround(); editor.focusCanvas() }.help("See this wall from its other side")
+            Divider().frame(height: 16)
+            Button("Done") { editor.stopFacing(); editor.focusCanvas() }.help("Back to the plan (Esc)")
+        }
+        .buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 12).panel()
     }
 }
 
@@ -296,6 +319,9 @@ private struct SelectionPanel: View {
             if !roofs.isEmpty { RoofOptions(editor: editor, roofs: roofs) }
             if editor.selectedShapes.contains(where: \.hasStyle), !editor.movable.isEmpty {
                 LineOptions(editor: editor, heads: editor.selectedShapes.contains { $0.kind == .line })
+            }
+            if editor.facing == nil, let s = editor.selected, s.kind == .wall || s.isOpening {
+                Button(s.kind == .wall ? "Face This Wall" : "Face Its Wall") { editor.face(s); editor.focusCanvas() }.controlSize(.small).help("See the wall straight on, to place doors and windows (or double-click it)")
             }
             actions
         }

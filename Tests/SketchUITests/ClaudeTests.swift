@@ -194,6 +194,31 @@ struct ClaudeTests {
         #expect(!after.contains("Breakfast") && after.contains("Garden"), "\(after)")
     }
 
+    @Test func claudeCanPlaceWindowsUpAWall() throws {
+        try plan()
+        func ids(_ s: String) -> [String] { s.components(separatedBy: "\n").filter { $0.hasPrefix("- window ") && ($0.contains("sill 1' up") || $0.contains("sill 5' up")) }.map { String($0.dropFirst(9).prefix(8)) } }
+        let low = ["type": "window", "room": "Kitchen", "side": "west", "from_corner": "2 ft", "sill": "1 ft", "height": "3 ft"]
+        let said = try run("add_openings", ["openings": [low, ["type": "window", "room": "Kitchen", "side": "west", "from_corner": "2 ft", "sill": "5 ft", "height": "2 ft"]]])
+        #expect(ids(said).count == 2 && said.contains("3' high, sill 1' up") && said.contains("2' high, sill 5' up"), "\(said)")
+        #expect(refusal("add_openings", ["openings": [["type": "window", "room": "Kitchen", "side": "west", "sill": "7 ft"]]]).contains("8' high there"))
+        #expect(refusal("add_openings", ["openings": [["type": "door", "room": "Kitchen", "side": "west", "sill": "1 ft"]]]).contains("no sill"))
+        let id = ids(said)[0], was = try #require(editor.drawing.shapes.first { ClaudeTools.short($0) == id })
+        try run("change_opening", ["id": id, "shift": "4 ft", "sill": "0", "width": "4 ft"])
+        let now = try #require(editor.drawing[was.id])
+        #expect(abs(now.center.y - was.center.y - 48) < 0.01 && now.lift == 0 && now.span == 48 && now.height == 36)
+        #expect(refusal("change_opening", ["id": id, "shift": "40 ft"]).contains("doesn't fit"))
+        #expect(refusal("change_opening", ["id": id, "shift": "-4 ft", "sill": "4 ft 6 in"]).contains("overlap"))
+        #expect(!refusal("change_opening", ["id": id]).isEmpty && !refusal("change_opening", ["id": "nothing", "sill": "1 ft"]).isEmpty)
+        editor.edit { $0.update([was.id]) { $0.settled = true } }
+        #expect(refusal("change_opening", ["id": id, "sill": "1 ft"]).contains("settled"))
+        try run("change_opening", ["id": id, "sill": "1 ft", "person_asked": true])
+        let look = try ClaudeTools.run("get_picture", ["view": "wall", "room": "Kitchen", "side": "west"], on: editor, called: "Test")
+        #expect(look.picture != nil && look.text.contains("West side") && editor.facing == nil, "\(look.text)")
+        #expect(try run("get_picture", ["view": "wall", "room": "Kitchen", "side": "east"]).contains("Kitchen, east wall"))
+        #expect(!refusal("get_picture", ["view": "wall"]).isEmpty)
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try look.picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-wall.png")) }
+    }
+
     @Test func claudeCanSetTheGround() throws {
         try plan()
         let main = editor.floors[editor.floor].name
@@ -314,7 +339,7 @@ struct ClaudeTests {
         #expect(replies.compactMap { $0["id"] as? Int } == [1, 2, 3, 4, 5, 6])
         let results = replies.map { $0["result"] as? [String: Any] }
         #expect(results[0]?["protocolVersion"] as? String == "2025-06-18")
-        #expect((results[1]?["tools"] as? [Any])?.count == 13)
+        #expect((results[1]?["tools"] as? [Any])?.count == 14)
         #expect(results[2]?["isError"] as? Bool == false && editor.drawing.rooms.first?.name == "Den")
         #expect((results[3]?["content"] as? [[String: Any]])?.last?["mimeType"] as? String == "image/png")
         #expect(replies[4]["error"] != nil && replies[5]["error"] != nil)

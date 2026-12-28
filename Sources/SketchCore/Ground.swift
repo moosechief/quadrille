@@ -101,7 +101,7 @@ extension Array where Element == Floor {
 }
 
 extension Solids {
-    private static func grade(_ house: [Drawing], main: Int) -> Grade? {
+    static func grade(_ house: [Drawing], main: Int) -> Grade? {
         guard house.indices.contains(main), main > 0 || !house[main].grades.isEmpty else { return nil }
         let z = levels(house)
         return grade(house[main], level: z.levels[main], slab: z.slabs[main])

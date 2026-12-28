@@ -29,10 +29,11 @@ let tools: [[String: Any]] = [
      "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."), "floor": floor]),
      "annotations": ["readOnlyHint": true]],
     ["name": "get_picture", "title": "Look at the drawing",
-     "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly; or, with view, of the house standing up in 3/4 view, with walls, floors, stairs, roofs, sunlight and shadows. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
+     "description": "A picture of one floor from above, on graph paper, with the floor below showing through faintly; or, with view, of the house standing up in 3/4 view, with walls, floors, stairs, roofs, sunlight and shadows, or of one wall straight on. Look at it after making changes: a plan can be right in its numbers and still wrong as a layout.",
      "inputSchema": object(["drawing": text("Name of an open drawing. The one in front if left out."),
                             "floor": text("Name of the floor. If left out: from above, the one showing; standing up, the whole house, where upper floors hide the rooms below them."),
-                            "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. Unless time or season is given, the sun moves with the viewer, so shadows say nothing about real daylight.", ["above", "southeast", "southwest", "northwest", "northeast"]),
+                            "view": text("above is the plan, and the default. The others show it standing up, seen from that corner; walls hide some things, so another corner may show more. Unless time or season is given, the sun moves with the viewer, so shadows say nothing about real daylight. wall shows one wall straight on, to judge how its doors and windows line up; give room and side too.", ["above", "southeast", "southwest", "northwest", "northeast", "wall"]),
+                            "room": text("With the wall view: a room on that floor. A wall on the outside of the house is seen from outside."), "side": text("With the wall view: which wall of that room.", sides),
                             "time": text("With a corner view: lights the house with the real sun, and tells how much of each room's floor it reaches. Morning and afternoon are halfway between noon and sunrise or sunset. Midday if only season is given.", ["morning", "midday", "afternoon"]),
                             "season": text("Goes with time. Spring or fall if left out.", ["summer", "spring or fall", "winter"]),
                             "roof": text("With a corner view: off hides the roof, and is the default; cutaway breaks the near part away along a ragged line, to show the rooms under it; on shows it whole.", ["off", "cutaway", "on"]),
@@ -67,7 +68,7 @@ let tools: [[String: Any]] = [
                             "points": list(object(["x": text("With its unit."), "y": text("With its unit.")], ["x", "y"]))], ["drawing", "name", "kind"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "add_openings", "title": "Add doors and windows",
-     "description": "Puts doors and windows into the walls of rooms. All are added or none. To move one, remove it and add it again.",
+     "description": "Puts doors and windows into the walls of rooms. All are added or none. To move or resize one, use change_opening.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "openings": list(object([
         "type": text("", ["door", "window"]),
         "room": text("Room whose wall it goes in."),
@@ -75,10 +76,19 @@ let tools: [[String: Any]] = [
         "to": text("The room on the other side, if there is one. Keeps the opening within the wall the two share."),
         "from_corner": text("Distance from the room's inside west corner (on north and south walls) or north corner (on east and west walls) to the near edge. Centered if left out."),
         "width": text("With its unit. Doors are 32 in and windows 36 in if left out."),
+        "height": text("With its unit. Doors are 6 ft 8 in and windows 4 ft if left out."),
+        "sill": text("Windows: height of the bottom above the floor, with its unit. 32 in if left out. In the end wall of an A-frame or above a loft it can be well over head height."),
         "opens": text("Doors: into the named room, or out of it. In if left out.", ["in", "out"]),
         "hinge": text("Doors: the hinge end; start is the west or north end. Start if left out.", ["start", "end"]),
      ], ["type", "room", "side"]))], ["drawing", "openings"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "change_opening", "title": "Change a door or window",
+     "description": "Moves or resizes one door or window in its wall. Anything left out stays as it is. It has to fit on the wall, under the slope if there is one, and clear of the others.",
+     "inputSchema": object(["drawing": drawing, "floor": floor, "id": text("Its id from get_drawing."),
+                            "shift": text("How far to slide it along the wall, east or south, with its unit; negative for west or north."),
+                            "sill": text("Windows: height of the bottom above the floor, with its unit."), "width": text("With its unit. It stays centered."), "height": text("With its unit. The bottom stays put."),
+                            "person_asked": asked], ["drawing", "id"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": true]],
     ["name": "add_stairs", "title": "Add stairs",
      "description": "Puts one straight run of stairs in a room, going up to the floor above. Draw them only on the lower of the two floors. Quadrille works out the steps. The usual run is 3 ft wide and 10 ft 10 in long for a 9 ft climb, and people need about 3 ft of clear floor at each end.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "room": text("Room the stairs are in."), "up": text("The way someone walks when climbing.", sides),
@@ -194,7 +204,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.11.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.12.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

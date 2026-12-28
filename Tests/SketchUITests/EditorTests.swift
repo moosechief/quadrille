@@ -992,6 +992,146 @@ final class EditorTests {
         #expect(zooms.count == 1 && still, "\(zooms) \(spots.prefix(4))")
     }
 
+    /// The hillside A-frame: a walk-out basement, a loft over the north end, and windows in both gables.
+    private func hillside() {
+        editor.start(Setup(.house))
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 135, depth: 156, thickness: 4.5)
+            try? d.addRoom(at: Point(139.5, 0), width: 196.5, depth: 156, thickness: 4.5)
+            try? d.addRoom(at: Point(0, 160.5), width: 336, depth: 270, thickness: 4.5)
+            let south = d.shapes.filter { $0.kind == .wall && min($0.a.y, $0.b.y) > 420 }[0]
+            d.add([SketchCore.Shape(.window, on: south, along: 100), SketchCore.Shape(.window, on: south, along: 220), .stairs(at: Point(104, 190), up: .north),
+                   .roof(.aFrame, Point(-4.5, -4.5), Point(340.5, 435), up: .east), .grade(at: Point(400, 0), below: 6), .grade(at: Point(400, 430), below: 110)])
+        }
+        editor.addFloor(above: false)
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 336, depth: 430.5, thickness: 4.5)
+            let south = d.shapes.filter { $0.kind == .wall && min($0.a.y, $0.b.y) > 420 }[0]
+            d.add([SketchCore.Shape(.door, on: south, along: 168), SketchCore.Shape(.window, on: south, along: 60)])
+        }
+        editor.addFloor(above: true, name: "Loft")
+        editor.edit { d in let l = d.shapes[0]; d.moveCorner(l.handles[0].y > l.handles[1].y ? 0 : 1, of: l.id, to: Point(168, 192)) }
+        editor.go(to: 1)
+        editor.zoomToFit()
+    }
+    private func shot(_ name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+        settle()
+        let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+    /// A spot on the wall in view, as the pointer finds it.
+    private func on(_ x: Double, _ y: Double) -> Point { Point(x, -y) }
+
+    @Test func aWallSeenStraightOn() throws {
+        hillside()
+        var d: Drawing { editor.drawing }
+        let south = d.shapes.filter { $0.kind == .wall && min($0.a.y, $0.b.y) > 420 }[0], plan = (editor.origin, editor.zoom)
+        let double = { [self] (p: Point) in
+            let e = NSEvent.mouseEvent(with: .leftMouseDown, location: canvas.convert(editor.toScreen(p), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+            canvas.mouseDown(with: e); canvas.mouseUp(with: e)
+        }
+        editor.tool = .select
+        double(Point(30, south.a.y))
+        var e: Elevation { editor.elevation! }
+        #expect(editor.facing?.wall == south.id && e.isOutside && e.title == "South side" && e.openings.count == 2)
+        #expect(e.peak != nil && abs(e.peak! - e.width / 2) < 0.1 && e.height > 250 && e.ground!.0.y < -90 && editor.tools == [.select, .hand, .door, .window])
+        // Seen from the south, east is to the right.
+        let pair = d.shapes.filter { $0.kind == .window }.sorted { $0.center.x < $1.center.x }, first = pair[0]
+        #expect(abs(e.box(of: pair[1])!.x0 - e.box(of: first)!.x0 - pair[1].center.x + first.center.x) < 0.01)
+        try shot("wall-1-south")
+
+        // Dragged up and over, it catches on the middle of the peak, and the plan has it there too.
+        let was = e.box(of: first)!
+        editor.selection = []
+        drag(on(was.middle, 50), on(e.peak! + 2, 160))
+        let now = e.box(of: d[first.id]!)!
+        #expect(abs(now.middle - e.peak!) < 0.01 && abs(now.y0 - 142) < 7 && now.width == 36 && now.height == 48, "\(now)")
+        #expect(abs(d[first.id]!.center.x - 168) < 0.01 && d[first.id]!.host == south.id)
+        try shot("wall-2-moved")
+        editor.undo()
+        #expect(e.box(of: d[first.id]!)! == was && editor.facing != nil)
+        editor.redo()
+        // It stops at the slope.
+        drag(on(now.middle, now.y0 + 24), on(20, now.y0 + 24))
+        #expect(e.holds(e.box(of: d[first.id]!)!))
+        // A corner pulls it bigger, and typed sizes set all three.
+        editor.selection = [first.id]
+        let b = e.box(of: d[first.id]!)!
+        drag(on(b.x1, b.y0), on(b.x1 + 18, b.y0 - 12))
+        let big = e.box(of: d[first.id]!)!
+        #expect(big.x0 == b.x0 && big.y1 == b.y1 && big.width > 45 && big.height > 52, "\(b) \(big)")
+        press("4'"); press("\t", code: 48); press("5'"); press("\t", code: 48); press("9'"); try shot("wall-3-typing"); press("\r", code: 36)
+        #expect(d[first.id]!.span == 48 && d[first.id]!.height == 60 && d[first.id]!.lift == 108)
+        // Arrows move what is selected.
+        press("", code: 126)
+        #expect(d[first.id]!.lift > 108 && editor.facing?.wall == south.id)
+
+        // A drag draws a window and a click puts in a door.
+        press("n"); drag(on(60, 24), on(108, 84))
+        let new = try #require(editor.selected)
+        #expect(new.kind == .window && new.host == south.id && abs(new.span - 48) < 7 && abs(new.lift - 24) < 7 && editor.tool == .select)
+        press("d"); click(on(270, 40))
+        #expect(editor.selected?.kind == .door && editor.selected?.lift == 0 && editor.selected?.span == 32)
+        editor.duplicate()
+        #expect(d.shapes.filter { $0.kind == .door }.count == 2 && Set(d.shapes.filter { $0.kind == .door }.map(\.along)).count == 2)
+        editor.deleteSelection()
+        try shot("wall-4-drawn")
+
+        // Around the house: the slopes have no walls, so the other gable is next.
+        editor.selection = []
+        press("", code: 124)
+        #expect(e.title == "North side" && !e.levels.isEmpty && e.stairs.isEmpty, "\(e.title)")
+        try shot("wall-5-north")
+        press("", code: 123)
+        #expect(e.title == "South side")
+        editor.turnAround()
+        #expect(e.title == "Room, south wall" && !e.isOutside)
+        try shot("wall-6-inside")
+        // Esc goes back to the plan just as it was.
+        press("\u{1b}", code: 53)
+        #expect(editor.facing == nil && editor.origin == plan.0 && editor.zoom == plan.1 && editor.tools.contains(.wall))
+        // Taking away the wall leaves the view too.
+        editor.go(to: 0)
+        let low = d.shapes.first { $0.kind == .door }!
+        editor.face(low)
+        #expect(editor.selection == [low.id] && e.ground != nil && !e.otherOpenings.isEmpty)
+        try shot("wall-7-basement")
+        editor.go(to: 1)
+        #expect(editor.facing == nil)
+    }
+
+    @Test func turningGoesAllTheWayAround() throws {
+        editor.start(Setup(.house))
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 180, depth: 144, thickness: 4.5)
+            try? d.addRoom(at: Point(184.5, 0), width: 120, depth: 144, thickness: 4.5)
+            d.add([SketchCore.Shape(text: "Kitchen", at: Point(70, 60), textSize: 12, size: Point(50, 14)), .stairs(at: Point(4, 6), up: .south), .roof(.gable, Point(-4.5, -4.5), Point(309, 148.5))])
+        }
+        editor.addFloor(above: true)
+        editor.go(to: 0)
+        func titles(_ n: Int, _ code: UInt16) -> [String] { (0..<n).map { _ in press("", code: code); return editor.elevation!.title } }
+        let walls = editor.drawing.shapes.filter { $0.kind == .wall }
+        let south = walls.first { min($0.a.y, $0.b.y) > 140 }!, middle = walls.first { abs($0.a.x - 182.25) < 1 && abs($0.b.x - 182.25) < 1 }!
+        editor.face(south)
+        // The two rooms' south walls are one side of the house.
+        #expect(editor.elevation!.crossings.count == 1 && editor.elevation!.width > 308)
+        try shot("wall-8-plain")
+        #expect(titles(4, 124) == ["West side", "North side", "East side", "South side"])
+        #expect(titles(4, 123) == ["East side", "North side", "West side", "South side"])
+        editor.face(middle, near: Point(170, 70))
+        #expect(editor.elevation!.title == "Kitchen, east wall")
+        #expect(titles(4, 124) == ["Kitchen, south wall", "Kitchen, west wall", "Kitchen, north wall", "Kitchen, east wall"])
+        _ = titles(2, 124)
+        #expect(!editor.elevation!.stairs.isEmpty)
+        try shot("wall-9-stairs")
+        editor.start(Setup(.blank))
+        editor.edit { $0.add([SketchCore.Shape(.line, Point(0, 0), Point(50, 0))]) }
+        editor.face(editor.drawing.shapes[0])
+        #expect(editor.facing == nil)
+    }
+
     @Test func anyFloorStandsByItself() throws {
         editor.start(Setup(.house))
         drawRoom()

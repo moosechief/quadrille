@@ -12,7 +12,7 @@ public enum Side: String, CaseIterable {
         }
     }
     /// The way the side itself runs: always west to east, or north to south.
-    var along: Point { self == .north || self == .south ? Point(1, 0) : Point(0, 1) }
+    public var along: Point { self == .north || self == .south ? Point(1, 0) : Point(0, 1) }
 }
 
 /// A space closed in by walls. Rooms aren't stored: they are worked out from the walls, so they are right after any change.
@@ -221,7 +221,7 @@ extension Drawing {
     /// Puts a door or window in one side of a room. `near` is its distance from the west or north corner, inside; nil centers it,
     /// on the part shared with `other` if that is given.
     @discardableResult
-    public mutating func addOpening(_ kind: Shape.Kind, in room: Room, _ side: Side, to other: Room? = nil, near: Double? = nil, width: Double,
+    public mutating func addOpening(_ kind: Shape.Kind, in room: Room, _ side: Side, to other: Room? = nil, near: Double? = nil, width: Double, height: Double? = nil, sill: Double? = nil,
                                     hingeAtEnd: Bool = false, opensOut: Bool = false) throws -> Shape {
         guard let f = face(side, of: room) else { throw Refusal("\(room.name) has no straight \(side.rawValue) wall") }
         var (from, to) = (f.from, f.to)
@@ -241,7 +241,9 @@ extension Drawing {
         let forward = (wall.b - wall.a).dot(side.along) > 0, first = wall.a.dot(side.along)
         var s = Shape(kind, on: wall, along: abs((start + end) / 2 - first))
         s.span = width
-        for o in shapes where o.host == wall.id && abs(o.along - s.along) < (o.span + width) / 2 - 0.01 {
+        if let height { s.height = height }
+        if let sill { s.lift = sill }
+        for o in shapes where o.host == wall.id && abs(o.along - s.along) < (o.span + width) / 2 - 0.01 && o.lift < s.lift + s.height - 0.01 && s.lift < o.lift + o.height - 0.01 {
             throw Refusal("there is already a \(o.kind.rawValue) there")
         }
         for w in shapes where w.kind == .wall && w.id != wall.id {

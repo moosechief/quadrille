@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Measure { case length, width, depth, thickness, drop }
+public enum Measure { case length, width, depth, thickness, drop, height, sill }
 
 /// Everything on one floor.
 public struct Drawing: Codable, Equatable {
@@ -65,6 +65,17 @@ public struct Drawing: Codable, Equatable {
         tidy(from: self)
     }
 
+    /// Moves a door or window to a spot on a wall, with the size of a box seen from the front.
+    mutating func place(_ id: UUID, on wall: Shape, at p: Point, box: Box) {
+        guard let i = shapes.firstIndex(where: { $0.id == id }), shapes[i].isOpening else { return }
+        // On a wall that runs the other way, a door still opens as it did.
+        if let old = shapes[i].host.flatMap({ self[$0] }), (old.b - old.a).dot(wall.b - wall.a) < 0 { shapes[i].swing ^= 3 }
+        shapes[i].host = wall.id
+        shapes[i].along = (p - wall.a).dot(wall.b - wall.a) / wall.length
+        (shapes[i].span, shapes[i].height, shapes[i].lift) = (box.width, box.height, Swift.max(0, box.y0))
+        tidy(from: self)
+    }
+
     public mutating func delete(_ ids: Set<UUID>) {
         shapes.removeAll { ids.contains($0.id) }
         tidy(from: self)
@@ -110,7 +121,8 @@ public struct Drawing: Codable, Equatable {
         shapes[i].settled = true
         switch dimension {
         case .thickness: shapes[i].thickness = value
-        case .drop: shapes[i].lift = value
+        case .drop, .sill: shapes[i].lift = value
+        case .height: shapes[i].height = value
         case .width where shapes[i].isOpening: shapes[i].span = value
         case .width: shapes[i].resize(width: value)
         case .depth: shapes[i].resize(depth: value)

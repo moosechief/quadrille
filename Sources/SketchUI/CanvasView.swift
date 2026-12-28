@@ -96,6 +96,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             NSCursor.closedHand.set()
             return
         }
+        if let wall = editor.elevation { return wallDown(screen, wall) }
         switch editor.tool {
         case .select: press(screen, p, e)
         case .hand: break
@@ -149,6 +150,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // Double-click: edit words, or reach one shape inside a group.
             editor.selection = [hit.id]
             if hit.kind == .text && !hit.locked { beginText(at: hit.a, size: hit.textSize, existing: hit) }
+            if hit.kind == .wall || hit.isOpening { editor.face(hit, near: p) }
             return
         }
         editor.pick(hit.id, extending: extending)
@@ -188,7 +190,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     /// One identity for a whole drag. The hand-drawn wobble comes from it, so a new one each move would make the line squirm.
-    private var draftID = UUID()
+    private(set) var draftID = UUID()
+    var wallDrag: WallDrag?
 
     private func placeOpening(_ p: Point) {
         guard let kind = editor.tool.shape,
@@ -209,6 +212,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     override func mouseDragged(with e: NSEvent) {
         let screen = location(e), p = editor.toPaper(screen), snapper = editor.snapper
         let shift = e.modifierFlags.contains(.shift)
+        if wallDrag != nil {
+            if let wall = editor.elevation { wallDragged(screen, wall) }
+            return
+        }
         switch drag {
         case .pan(let last):
             editor.origin = editor.origin - Point((screen.x - last.x) / editor.zoom, (screen.y - last.y) / editor.zoom)
@@ -281,6 +288,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with e: NSEvent) {
+        if wallDrag != nil {
+            wallUp()
+            window?.invalidateCursorRects(for: self)
+            return
+        }
         switch drag {
         case .draw, .opening:
             // A click is enough for stairs of the usual size.
@@ -367,7 +379,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // MARK: Keys
 
     override func keyDown(with e: NSEvent) {
-        guard drag == nil, let keys = e.characters, e.modifierFlags.isDisjoint(with: [.command, .control]) else { return }
+        guard drag == nil, wallDrag == nil, let keys = e.characters, e.modifierFlags.isDisjoint(with: [.command, .control]) else { return }
         let isReturn = [36, 76].contains(e.keyCode), isEscape = e.keyCode == 53, isDelete = [51, 117].contains(e.keyCode)
         if let chosen = editor.choosing {
             if isReturn { editor.start(chosen) }
@@ -389,13 +401,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case _ where isReturn: editor.finishTyping()
         case 48: editor.finishTyping(moveToNext: true)
         case _ where isEscape:
-            if editor.typing != nil { editor.typing = nil } else { editor.selection = []; editor.tape = nil; editor.tool = .select }
+            if editor.typing != nil { editor.typing = nil }
+            else if editor.facing != nil { if editor.tool == .select { editor.stopFacing() } else { editor.tool = .select } }
+            else { editor.selection = []; editor.tape = nil; editor.tool = .select }
         case _ where isDelete:
             if editor.typing == nil { editor.deleteSelection() }
             else if editor.typing!.text.isEmpty { editor.typing = nil }
             else { editor.typing!.text.removeLast() }
-        case 123: editor.nudge(-1, 0)
-        case 124: editor.nudge(1, 0)
+        // With nothing selected, on to the next wall.
+        case 123, 124:
+            let way = e.keyCode == 124 ? 1 : -1
+            if editor.facing != nil && editor.selection.isEmpty { editor.turn(way) } else { editor.nudge(Double(way), 0) }
         case 125: editor.nudge(0, 1)
         case 126: editor.nudge(0, -1)
         default:
@@ -448,7 +464,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     /// Pasting on another floor lands in exactly the same spot, so walls stack.
     @objc func paste(_ sender: Any?) {
-        guard editor.isDrawing, let data = NSPasteboard.general.data(forType: Self.clipboard),
+        guard editor.isDrawing, editor.facing == nil, let data = NSPasteboard.general.data(forType: Self.clipboard),
               let clip = try? JSONDecoder().decode(Clip.self, from: data) else { return }
         let step = clip.floor == editor.floors[editor.floor].id ? editor.grid.step * 2 : 0
         editor.insert(clip.shapes, offset: Point(step, step))
@@ -465,6 +481,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let r = r
         r.paperColor.setFill()
         bounds.fill()
+        if let wall = editor.elevation { return drawWall(wall) }
         r.drawPaper()
 
         if let below = editor.floorBelow { r.drawFaint(below) }
