@@ -87,6 +87,7 @@ extension CanvasView {
             guard let box = [to, Box(to.x0, was.y0, to.x1, was.y1), Box(was.x0, to.y0, was.x1, to.y1)].first(where: { $0.width >= 6 && $0.height >= 6 && e.holds($0) }) else { return }
             var next = before
             e.put(id, at: box, in: &next)
+            next.widened(id, from: was.width)
             editor.drawing = next
         case .point(let i, let id, let was, let before):
             var to = was, next = before
@@ -100,7 +101,7 @@ extension CanvasView {
         switch wallDrag {
         case .draw:
             if let s = editor.draft {
-                editor.edit { $0.add([s]) }
+                editor.edit { $0.add([s]); $0.widened(s.id, from: 0) }
                 editor.selection = [s.id]
                 editor.tool = .select
             } else { NSSound.beep() }
@@ -217,6 +218,25 @@ extension Renderer {
             if s.kind != .door {
                 NSColor.systemTeal.withAlphaComponent(0.22).setFill()
                 polygon(c.map(toScreen)).fill()
+            } else if s.isGarage {
+                color.setStroke()
+                let n = s.panels, w = b.width / Double(n.across), h = b.height / Double(n.up)
+                var pass: UInt64 = 100
+                func thin(_ p: Point, _ q: Point) {
+                    var r = Rough(s.id, pass: pass)
+                    pass += 1
+                    let path = isRough(s) ? r.pencil(from: up(p), to: up(q), loose: 0.4 * looseness(s)) : polygon([up(p), up(q)], closed: false)
+                    path.lineWidth = 0.75
+                    path.stroke()
+                }
+                for k in 0..<n.up {
+                    let y = b.y0 + h * Double(k)
+                    if k > 0 { thin(Point(b.x0, y), Point(b.x1, y)) }
+                    for i in 0..<n.across {
+                        let c = Box(b.x0 + w * Double(i) + 4, y + 4, b.x0 + w * Double(i + 1) - 4, y + h - 4).corners
+                        for j in 0..<4 { thin(c[j], c[(j + 1) % 4]) }
+                    }
+                }
             } else {
                 // The knob is across from the hinge.
                 let hinge = s.swing & 1 == 0 ? s.a : s.b, left = e.x(hinge) < b.middle, k = up(Point(left ? b.x1 - 4 : b.x0 + 4, b.y0 + min(36, b.height / 2)))

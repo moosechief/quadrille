@@ -47,7 +47,7 @@ public struct Shape: Identifiable, Equatable {
     public var host: UUID?
     public var along = 0.0
     public var span = 0.0
-    /// Doors: bit 0 swaps the hinge end, bit 1 the side it opens to. Stairs and roofs: which side is up.
+    /// Doors: bit 0 swaps the hinge end, bit 1 the side it opens to, bit 2 makes it a garage door. Stairs and roofs: which side is up.
     public var swing = 0
     public var group: UUID?
     public var locked = false

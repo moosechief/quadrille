@@ -1172,6 +1172,54 @@ final class EditorTests {
         editor.peek = nil
     }
 
+    @Test func garageDoors() throws {
+        editor.start(Setup(.house))
+        editor.edit { d in
+            try? d.addRoom(at: Point(0, 0), width: 288, depth: 264, thickness: 4.5)
+            try? d.addRoom(at: Point(292.5, 0), width: 168, depth: 264, thickness: 4.5)
+        }
+        editor.zoomToFit()
+        var d: Drawing { editor.drawing }
+        // Clicked in as a door, then typed as wide as a garage door: it becomes one, opening indoors.
+        press("d"); click(Point(144, 266))
+        let id = try #require(editor.selected).id
+        #expect(d[id]?.isGarage == false)
+        press("16'"); press("\r", code: 36)
+        #expect(d[id]!.isGarage && d[id]!.span == 192 && d[id]!.height == 84)
+        #expect(d.extent!.max.y < 300, "\(d.extent!)")
+        try shot("garage-1-plan")
+        // Undo takes the width and the kind back together. By the switch, it gets the usual size.
+        editor.undo()
+        #expect(d[id]?.isGarage == false && d[id]?.span == 32)
+        editor.edit { $0.setGarage(id, true) }
+        #expect(d[id]!.isGarage && d[id]!.span == 108 && d[id]!.height == 84 && d.extent!.max.y < 300)
+        editor.edit { $0.setGarage(id, false) }
+        #expect(!d[id]!.isGarage && d[id]!.span == 32 && d[id]!.height == 80)
+        editor.edit { $0.set(.width, of: id, to: 192) }
+
+        editor.edit { $0.update([id]) { $0.settled = false } }
+        editor.face(d[d[id]!.host!]!)
+        try shot("garage-2-wall")
+        // Drawn wide on the wall, it is one from the start.
+        press("d"); drag(on(330, 0), on(426, 84))
+        #expect(editor.selected?.isGarage == true && editor.selected!.id != id, "\(String(describing: editor.selected))")
+        editor.undo()
+        press("\u{1b}", code: 53); press("\u{1b}", code: 53)
+        for corner in [0, 1, 2] {
+            editor.peek = Editor.Peek(corner: corner, allFloors: true)
+            try shot("garage-3-corner\(corner)")
+        }
+        editor.peek = nil
+        // Closed, it keeps the sun out. An open doorway doesn't.
+        let light = Daylight(.midday, .winter)
+        func lit(_ d: Drawing) -> Double { Solids.sunOnFloors([d], light: light)[0].reduce(0) { $0 + $1.share } }
+        var open = d
+        open.update([id]) { $0.swing &= ~4 }
+        #expect(lit(d) == 0 && lit(open) > 0, "\(lit(d)) \(lit(open))")
+        let file = SketchFile(setup: Setup(.house), floors: { var f = Floor(name: "Floor 1"); f.drawing = d; return [f] }())
+        #expect(try SketchFile(data: file.data()) == file)
+    }
+
     @Test func skylightsInTheRoof() throws {
         hillside()
         var d: Drawing { editor.drawing }

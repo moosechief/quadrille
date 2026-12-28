@@ -70,7 +70,7 @@ let tools: [[String: Any]] = [
     ["name": "add_openings", "title": "Add doors and windows",
      "description": "Puts doors and windows into the walls of rooms. For a window that isn't a rectangle, give its corners in order around it, instead of from_corner, width, height and sill; or let fill shape it. All are added or none. To move or resize one, use change_opening.",
      "inputSchema": object(["drawing": drawing, "floor": floor, "openings": list(object([
-        "type": text("", ["door", "window"]),
+        "type": text("garage_door is one that rolls up overhead: 9 ft wide and 7 ft high if left out, and usually 16 ft for two cars.", ["door", "garage_door", "window"]),
         "room": text("Room whose wall it goes in."),
         "side": text("Which wall of that room.", sides),
         "to": text("The room on the other side, if there is one. Keeps the opening within the wall the two share."),
@@ -215,7 +215,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.14.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.15.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

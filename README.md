@@ -11,6 +11,7 @@ Graph paper for the Mac, where every line has a real size. Sketch first, then ty
 - **Square, dot and true isometric paper**, in feet and inches, metric or decimal inches.
 - **3/4 view.** See the plan standing up, from any of four corners, with floors and pencil shading. Light it with the real sun by time of day and season to see what reaches indoors.
 - **Wall view.** Double-click a wall to face it, then slide its doors and windows around, pull their corners or draw new ones. They line up with each other, the floors and the peak. Arrow keys go on to the next wall, and Esc goes back to the plan.
+- **Garage doors.** Pick Garage for a selected door, or just make a door 7 feet wide or more. The plan shows where it hangs overhead when it's open.
 - **Windows of any shape.** Facing a wall, click out the corners with the Polygon tool, or let a window fill itself up to the roof with an even border.
 - **Skylights.** Click a roof slope with the Window tool, or double-click the slope to face it and place one exactly. They let the real sun in.
 - **Areas.** Give a closed shape a dashed outline and it is a floor: a porch, or the dining corner of an open room. A dotted outline is landscape: a garden or driveway. Write inside to name it.

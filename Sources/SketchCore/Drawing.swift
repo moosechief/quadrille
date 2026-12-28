@@ -37,7 +37,7 @@ public struct Drawing: Codable, Equatable {
     }
 
     /// Runs after every change: locked shapes stay put, and doors and windows stay in their walls.
-    private mutating func tidy(from before: Drawing, keepLocked: Bool = true) {
+    mutating func tidy(from before: Drawing, keepLocked: Bool = true) {
         let old = Dictionary(before.shapes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if keepLocked {
             for i in shapes.indices where shapes[i].locked && !shapes[i].isOpening && shapes[i].kind != .skylight {
@@ -126,7 +126,10 @@ public struct Drawing: Codable, Equatable {
         case .thickness: shapes[i].thickness = value
         case .drop, .sill: shapes[i].lift = value
         case .height: shapes[i].height = value
-        case .width where shapes[i].isOpening || shapes[i].kind == .skylight: shapes[i].span = value
+        case .width where shapes[i].isOpening || shapes[i].kind == .skylight:
+            let old = shapes[i].span
+            shapes[i].span = value
+            widened(id, from: old)
         case .width: shapes[i].resize(width: value)
         case .depth: shapes[i].resize(depth: value)
         case .length:
@@ -319,7 +322,7 @@ public struct Drawing: Codable, Equatable {
             if s.kind == .wall { return outline(of: s) }
             if s.kind == .roof, s.isDrawable { return s.eaves }
             guard s.kind == .door, s.length > 0 else { return s.corners }
-            let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (s.swing & 2 == 0 ? 1 : -1)
+            let n = Point(s.a.y - s.b.y, s.b.x - s.a.x) * (s.swing & 2 == 0 ? 1 : -1) * (s.isGarage ? s.height / s.length : 1)
             return [s.a, s.b, s.a + n, s.b + n]
         }
         guard let f = c.first else { return nil }

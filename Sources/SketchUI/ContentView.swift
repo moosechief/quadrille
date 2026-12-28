@@ -393,8 +393,12 @@ private struct SelectionPanel: View {
             Button("Flip Direction") { editor.edit { $0.update([s.id]) { $0.swing ^= 2 } } }.controlSize(.small)
         }
         if s.kind == .door {
+            Picker("Opens", selection: Binding(get: { s.isGarage }, set: { on in editor.edit { $0.setGarage(s.id, on) } })) {
+                Text("Hinged").tag(false)
+                Text("Garage").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             HStack {
-                Button("Flip Hinge") { editor.edit { $0.update([s.id]) { $0.swing ^= 1 } } }
+                if !s.isGarage { Button("Flip Hinge") { editor.edit { $0.update([s.id]) { $0.swing ^= 1 } } } }
                 Button("Flip Side") { editor.edit { $0.update([s.id]) { $0.swing ^= 2 } } }
             }.controlSize(.small)
         }

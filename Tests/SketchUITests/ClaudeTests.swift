@@ -272,6 +272,16 @@ struct ClaudeTests {
         if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try look.picture?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("claude-odd.png")) }
     }
 
+    @Test func claudeCanAddGarageDoors() throws {
+        try run("add_rooms", ["rooms": [["name": "Garage", "width": "24 ft", "depth": "22 ft"]]])
+        for side in ["south", "north"] {
+            let said = try run("add_openings", ["openings": [["type": "garage_door", "room": "Garage", "side": side, "width": "16 ft"]]])
+            #expect(said.contains("- garage door ") && said.contains("16' wide") && said.contains("rolls up into Garage") && said.contains("7' high") && !said.contains("hinge"), "\(said)")
+            try run("remove", ["ids": [ClaudeTools.short(try #require(editor.drawing.shapes.first { $0.isGarage }))]])
+        }
+        #expect(!refusal("add_openings", ["openings": [["type": "garage_door", "room": "Garage", "side": "south", "width": "30 ft"]]]).isEmpty)
+    }
+
     @Test func claudeCanSetTheGround() throws {
         try plan()
         let main = editor.floors[editor.floor].name

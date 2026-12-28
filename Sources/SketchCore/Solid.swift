@@ -672,10 +672,10 @@ public struct Solids {
             trims = rest
         }
 
-        struct Hole { var from, to, sill, head: Double }
+        struct Hole { var from, to, sill, head: Double; var garage: Shape? }
         let holes = d.shapes.filter { $0.host == w.id && !$0.isOdd }.compactMap { o -> Hole? in
             let sill = min(max(o.lift, 0), top)
-            let h = Hole(from: max(o.along - o.span / 2, start), to: min(o.along + o.span / 2, end), sill: sill, head: min(sill + o.height, top))
+            let h = Hole(from: max(o.along - o.span / 2, start), to: min(o.along + o.span / 2, end), sill: sill, head: min(sill + o.height, top), garage: o.isGarage ? o : nil)
             return h.to > h.from && h.head > h.sill ? h : nil
         }.sorted { $0.from < $1.from }
 
@@ -767,11 +767,37 @@ public struct Solids {
         if ends(start, half) || ends(start, -half) { face([at(start, half, 0), at(start, -half, 0), at(start, -half, top), at(start, half, top)], ext.a == 0 ? all : [false, false, false, false], w.id) }
         if ends(end, half) || ends(end, -half) { face([at(end, -half, 0), at(end, half, 0), at(end, half, top), at(end, -half, top)], ext.b == 0 ? all : [false, false, false, false], w.id) }
         for h in holes {
+            if let g = h.garage { addGarageDoor(g, w, from: h.from, to: h.to, top: h.head, at: at) }
             face([at(h.from, -half, h.sill), at(h.from, half, h.sill), at(h.from, half, h.head), at(h.from, -half, h.head)], all, w.id)
             face([at(h.to, half, h.sill), at(h.to, -half, h.sill), at(h.to, -half, h.head), at(h.to, half, h.head)], all, w.id)
             if h.sill > 1e-6 {
                 face([at(h.from, -half, h.sill), at(h.to, -half, h.sill), at(h.to, half, h.sill), at(h.from, half, h.sill)], all, w.id)
                 face([at(h.from, 0, h.sill), at(h.to, 0, h.sill), at(h.to, 0, h.head), at(h.from, 0, h.head)], [false, false, false, false], w.id, glass: true, twoSided: true)
+            }
+        }
+    }
+
+    /// A closed garage door, set back to the inside of the wall: two inches thick, in rows of panels.
+    private mutating func addGarageDoor(_ g: Shape, _ w: Shape, from: Double, to: Double, top: Double, at: (Double, Double, Double) -> Point3) {
+        let inside = g.swing & 2 == 0 ? 1.0 : -1.0, back = inside * w.thickness / 2, front = back - inside * min(2, w.thickness)
+        let (low, high) = (min(front, back), max(front, back)), z = at(0, 0, 0).z, n = g.panels
+        func flat(_ t: Double, _ s: Double) -> Point { let p = at(t, s, 0); return Point(p.x, p.y) }
+        block([flat(from, low), flat(to, low), flat(to, high), flat(from, high)], z, z + top)
+        func both(_ t0: Double, _ t1: Double, _ z0: Double, _ z1: Double, _ bottom: Bool, _ sides: Bool, _ head: Bool) {
+            face([at(t0, low, z0), at(t1, low, z0), at(t1, low, z1), at(t0, low, z1)], [bottom, sides, head, sides], w.id)
+            face([at(t1, high, z0), at(t0, high, z0), at(t0, high, z1), at(t1, high, z1)], [bottom, sides, head, sides], w.id)
+        }
+        // Each section is one row, with long panels set into it.
+        let row = top / Double(n.up), wide = (to - from) / Double(n.across), rail = min(4, row / 4), stile = min(4, wide / 4)
+        for k in 0..<n.up {
+            let z0 = row * Double(k), z1 = z0 + row
+            both(from, to, z0, z0 + rail, true, false, false)
+            both(from, to, z1 - rail, z1, false, false, true)
+            for i in 0..<n.across {
+                let t = from + wide * Double(i)
+                both(t, t + stile, z0 + rail, z1 - rail, false, false, false)
+                both(t + stile, t + wide - stile, z0 + rail, z1 - rail, true, true, true)
+                both(t + wide - stile, t + wide, z0 + rail, z1 - rail, false, false, false)
             }
         }
     }

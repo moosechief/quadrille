@@ -264,17 +264,19 @@ enum ClaudeTools {
     }
 
     private static func addOpening(_ a: [String: Any], to d: inout Drawing, _ rooms: Rooms, _ editor: Editor, floor i: Int) throws {
-        guard let kind = (a["type"] as? String).flatMap(Shape.Kind.init), kind == .door || kind == .window else { throw Refusal("type has to be door or window") }
+        let isGarage = a["type"] as? String == "garage_door", usual = isGarage ? Shape.usualGarage : Point(32, 80)
+        guard let kind = isGarage ? .door : (a["type"] as? String).flatMap(Shape.Kind.init), kind == .door || kind == .window else { throw Refusal("type has to be door, garage_door or window") }
         let all = rooms(d), r = try room(a["room"], in: all), other = try (a["to"] as? String).map { try room($0, in: all) }
-        let sill = try length(a, "sill", signed: true), height = try length(a, "height")
+        let sill = try length(a, "sill", signed: true), height = try length(a, "height") ?? (isGarage ? usual.y : nil)
         if kind == .door, sill != nil { throw Refusal("a door has no sill") }
         if let sill, sill < 0 { throw Refusal("sill has to be 0 or more") }
         let corners = try (a["corners"] as? [[String: Any]]).map { try $0.map { Point(try length($0, "along", signed: true) ?? 0, try length($0, "up", signed: true) ?? 0) } }, fill = try filling(a)
         if kind == .door, corners != nil || fill != nil { throw Refusal("only a window can be another shape") }
         if let corners, !Shape.isPane(corners) || corners.contains(where: { $0.y < 0 }) { throw Refusal("those corners don't make a window: it needs at least three, in order around it, 6 in or more each way, with no sides that cross") }
         let around = corners.map { Box(around: $0) }
-        let new = try d.addOpening(kind, in: r, side(a), to: other, near: around?.x0 ?? length(a, "from_corner", signed: true), width: around?.width ?? length(a, "width") ?? (kind == .door ? 32 : 36), height: around?.height ?? height, sill: around?.y0 ?? sill,
+        let new = try d.addOpening(kind, in: r, side(a), to: other, near: around?.x0 ?? length(a, "from_corner", signed: true), width: around?.width ?? length(a, "width") ?? (kind == .door ? usual.x : 36), height: around?.height ?? height, sill: around?.y0 ?? sill,
                          hingeAtEnd: a["hinge"] as? String == "end", opensOut: a["opens"] as? String == "out")
+        if isGarage { d.update([new.id]) { $0.swing |= 4 } }
         if let corners, let around, let w = new.host.flatMap({ d[$0] }) {
             // Along the wall's own way, which can be the other one.
             let isForward = try (w.b - w.a).dot(side(a).along) > 0
@@ -574,10 +576,10 @@ enum ClaudeTools {
             guard o.length > 0 else { continue }
             let v = (o.b - o.a) * (1 / o.length), n = Point(-v.y, v.x) * (o.thickness / 2 + 1)
             let (left, right) = (beyond(o.center + n), beyond(o.center - n))
-            var line = "- \(o.kind.rawValue) \(short(o)): \(size(o.span)) wide, between \(left) and \(right), centered at \(at(o.center))"
+            var line = "- \(o.isGarage ? "garage door" : o.kind.rawValue) \(short(o)): \(size(o.span)) wide, between \(left) and \(right), centered at \(at(o.center))"
             if o.kind == .door {
                 reached.formUnion([left, right])
-                line += ", opens into \(o.swing & 2 == 0 ? left : right), hinge at \(at(o.swing & 1 == 0 ? o.a : o.b))"
+                line += o.isGarage ? ", rolls up into \(o.swing & 2 == 0 ? left : right)" : ", opens into \(o.swing & 2 == 0 ? left : right), hinge at \(at(o.swing & 1 == 0 ? o.a : o.b))"
             }
             if let over = Solids.ground(over: o, house, main: editor.floors.main, floor: i) {
                 line += over >= o.height ? " (UNDER THE GROUND)" : " (THE GROUND outside is \(size(over)) above its bottom)"

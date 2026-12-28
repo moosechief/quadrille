@@ -113,7 +113,7 @@ struct Renderer {
     }
 
     /// How much a rough shape's lines wander: less when it is small on screen, so it stays readable.
-    private func looseness(_ s: Shape) -> Double {
+    func looseness(_ s: Shape) -> Double {
         let small = switch s.kind {
         case .wall, .door, .window: s.thickness * zoom / 9
         case .line, .text: s.length * zoom / 40
@@ -402,6 +402,14 @@ struct Renderer {
         line(s.b + n * half, s.b - n * half, 2.5)
         if s.kind == .window {
             for k in [-1.0, 0, 1] { line(s.a + n * (half * k), s.b + n * (half * k)) }
+        } else if s.isGarage {
+            // Closed, along the inside of the wall, with a dashed outline where it hangs overhead when it is open.
+            let side = s.swing & 2 == 0 ? 1.0 : -1.0, deep = n * (side * s.height)
+            for k in [half, half - min(2, half)] { line(s.a + n * (side * k), s.b + n * (side * k)) }
+            let up = polygon([s.a + n * (side * half), s.a + deep, s.b + deep, s.b + n * (side * half)].map(toScreen), closed: false)
+            up.setLineDash([6, 5], count: 2, phase: 0)
+            up.lineWidth = 1
+            up.stroke()
         } else {
             let side = s.swing & 2 == 0 ? 1.0 : -1.0
             let (hinge, latch) = s.swing & 1 == 0 ? (s.a, s.b) : (s.b, s.a)
