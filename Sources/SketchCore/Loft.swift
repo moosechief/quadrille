@@ -5,6 +5,7 @@ import Foundation
 extension Shape {
     /// What can be dragged: corners, but only the two ends of a loft.
     public var handles: [Point] {
+        if kind == .grade { return [] }  // it moves whole
         guard kind == .loft else { return corners }
         let f = RoofFrame(self, plate: 0)
         return [f.at(-f.half.s, 0), f.at(f.half.s, 0)]

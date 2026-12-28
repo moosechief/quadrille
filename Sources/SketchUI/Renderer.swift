@@ -74,6 +74,7 @@ struct Renderer {
         for s in d.shapes where s.isOpening { drawOpening(s, color(s)) }
         for s in d.shapes where s.kind == .roof && s.isDrawable { drawRoof(s, in: d, whole: active.contains(s.id), color(s)) }
         for s in d.shapes where s.kind == .text { drawText(s, color(s)) }
+        drawGrades(d, active)
     }
 
     /// The floor below, showing through.
@@ -111,6 +112,7 @@ struct Renderer {
         let small = switch s.kind {
         case .wall, .door, .window: s.thickness * zoom / 9
         case .line, .text: s.length * zoom / 40
+        case .grade: 1.0
         case .rectangle, .ellipse, .polygon, .stairs, .roof, .loft: min(abs(s.width), abs(s.depth)) * zoom / 25
         }
         return min(1.5, max(0.5, small))
@@ -316,6 +318,46 @@ struct Renderer {
         }
     }
 
+    private func groundWords(_ s: Shape) -> String {
+        abs(s.lift) < 0.01 ? "ground level with the floor" : "ground \(units.format(abs(s.lift))) \(s.lift > 0 ? "below" : "above")"
+    }
+    /// How far the words beside ground marks reach, on screen.
+    func groundReach(_ d: Drawing) -> Double {
+        d.grades.map { beside($0).x + NSAttributedString(string: groundWords($0), attributes: [.font: Editor.font(15)]).size().width + 24 }.max() ?? 0
+    }
+    private func beside(_ s: Shape) -> CGPoint { let c = toScreen(s.a); return CGPoint(x: c.x + 12, y: c.y - 8) }
+
+    /// The surveyor's sign for a level: a triangle standing on its point. An arrow runs downhill from one mark to the other.
+    private func drawGrades(_ d: Drawing, _ active: Set<UUID>) {
+        let marks = d.grades
+        if marks.count > 1, abs(marks[0].lift - marks[1].lift) > 0.01, (marks[0].a - marks[1].a).length * zoom > 60 {
+            let (top, foot) = marks[0].lift < marks[1].lift ? (marks[0], marks[1]) : (marks[1], marks[0])
+            let (p, q) = (toScreen(top.a), toScreen(foot.a)), long = hypot(q.x - p.x, q.y - p.y), u = CGPoint(x: (q.x - p.x) / long, y: (q.y - p.y) / long)
+            let (a, b) = (CGPoint(x: p.x + u.x * 16, y: p.y + u.y * 16), CGPoint(x: q.x - u.x * 20, y: q.y - u.y * 20))
+            ink.withAlphaComponent(0.4).setStroke()
+            var r = Rough(top.id)
+            let path = isRough(top) ? r.pencil(from: a, to: b, loose: 1, passes: 1) : polygon([a, b], closed: false)
+            path.lineWidth = 1.2
+            path.stroke()
+            arrowhead(top, at: b, from: a, pass: 40, 1.2)
+        }
+        for s in marks {
+            let c = toScreen(s.a), corners = [c, CGPoint(x: c.x - 8, y: c.y - 13), CGPoint(x: c.x + 8, y: c.y - 13)], on = active.contains(s.id)
+            paperColor.setFill()
+            polygon(corners).fill()
+            (on ? accent : ink).setStroke()
+            for i in 0..<3 {
+                var r = Rough(s.id, pass: UInt64(10 + i))
+                let path = isRough(s) ? r.pencil(from: corners[i], to: corners[(i + 1) % 3], loose: 0.5) : polygon([corners[i], corners[(i + 1) % 3]], closed: false)
+                path.lineWidth = 1.5
+                path.lineCapStyle = .round
+                path.stroke()
+            }
+            // A selected mark's words come with its sizes, where they can be typed over.
+            if !on { label(groundWords(s), at: beside(s), beside: true, typing: false, color: ink) }
+        }
+    }
+
     /// Room to stand: 5 feet, or 1.5 m.
     static func standing(_ units: UnitSystem) -> Double { units == .metric ? 1500 / 25.4 : 60 }
 
@@ -438,7 +480,7 @@ struct Renderer {
     func drawDimensions(_ d: Drawing, except: UUID? = nil) {
         guard let (lo, hi) = d.extent else { return }
         // The little lines that make up a circuit part aren't worth measuring, and a roof is as big as its house.
-        func worth(_ s: Shape) -> Bool { setup.showSizes && s.kind != .roof && s.kind != .loft && !(setup.project == .circuit && s.group != nil) }
+        func worth(_ s: Shape) -> Bool { setup.showSizes && s.kind != .roof && s.kind != .loft && s.kind != .grade && !(setup.project == .circuit && s.group != nil) }
         for s in d.shapes where (s.labeled || worth(s)) && s.id != except {
             drawSizes(s, in: d, color: ink, middle: (lo + hi) * 0.5)
         }
@@ -448,7 +490,7 @@ struct Renderer {
     func drawSizes(_ s: Shape, in d: Drawing, typing: Typing? = nil, color: NSColor? = nil, middle: Point? = nil) {
         func text(_ m: Measure, _ v: Double) -> (String, Bool) {
             if let t = typing, t.dimension == m {
-                let reading = units.parse(t.text).map { "  = " + units.format($0) } ?? ""
+                let reading = (m == .drop ? units.parseSigned(t.text) : units.parse(t.text)).map { "  = " + (m == .drop ? units.formatSigned($0) : units.format($0)) } ?? ""
                 return (t.text + "|" + reading, true)
             }
             let inside = m == .length ? d.insideLength(of: s).map { "  (\(units.format($0)) inside)" } ?? "" : ""
@@ -481,6 +523,7 @@ struct Renderer {
         let past = s.thickness / 2 * zoom + 20
         switch s.kind {
         case .text: break
+        case .grade: label(typing?.dimension == .drop ? "ground " + text(.drop, 0).0 : groundWords(s), at: beside(s), beside: true, typing: typing?.dimension == .drop, color: color)
         case .wall, .line: side(s.a, s.b, text(.length, s.length), gap: past)
         case .door, .window: side(s.a, s.b, text(.width, s.span), gap: middle == nil ? past : -past)
         case .rectangle, .ellipse, .stairs, .roof, .loft:

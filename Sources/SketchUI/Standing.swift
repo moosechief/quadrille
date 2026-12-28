@@ -10,7 +10,7 @@ extension Renderer {
         let gap = 7 / exp2(log2(7 * zoom / 5).rounded(.down)), drawn = setup.look != .clean
         let shade = NSColor.black, graphite = NSColor(white: 0.12, alpha: 1)
 
-        func hatch(_ level: [Face], _ angle: Double, _ gap: Double, _ alpha: Double) {
+        func hatch(_ level: [Face], _ angle: Double, _ gap: Double, _ alpha: Double, _ pencil: NSColor? = nil) {
             guard drawn else { return }
             let path = NSBezierPath()
             var done: Set<Stroke.Place> = []
@@ -19,7 +19,7 @@ extension Renderer {
             }
             path.lineWidth = 1
             path.lineCapStyle = .round
-            graphite.withAlphaComponent(alpha).setStroke()
+            (pencil ?? graphite).withAlphaComponent(alpha).setStroke()
             path.stroke()
         }
 
@@ -30,21 +30,27 @@ extension Renderer {
             for f in level { surface.append(polygon(f.outline.map(toScreen))) }
             // Out of the sun, the left wall is a little lighter than the right, so the corner reads even when both are dark.
             let dark = f.isLevelGround ? 0.82 : f.facesLeft ? 0.81 : 0.74
-            let color = f.isGround ? ink.withAlphaComponent(0.13) : NSColor(white: f.sunlight > 0 ? (f.isSlope ? 0.84 + 0.14 * f.sunlight : 0.88 + 0.12 * f.sunlight) : dark, alpha: 1)
+            let soil = f.isEarth || f.isGround
+            let color = soil ? (paperColor.blended(withFraction: f.isEarth ? 0.24 : 0.13, of: ink) ?? paperColor).withAlphaComponent(1) : NSColor(white: f.sunlight > 0 ? (f.isSlope ? 0.84 + 0.14 * f.sunlight : 0.88 + 0.12 * f.sunlight) : dark, alpha: 1)
             color.setFill()
             surface.fill()
-            if !f.isGround {
-                // A hairline of the same color closes the seams between pieces.
-                color.setStroke()
-                surface.lineWidth = 0.6
-                surface.stroke()
-            }
+            // A hairline of the same color closes the seams between pieces.
+            color.setStroke()
+            surface.lineWidth = 0.6
+            surface.stroke()
             g.saveGState()
             defer { g.restoreGState() }
             surface.addClip()
             // The two walls in view are skewed opposite ways, so the crossing strokes lean to suit.
             let slant = 0.95, cross = f.facesLeft ? -1.15 : -0.75
-            if f.isSlope, f.sunlight > 0 {
+            if f.isEarth {
+                hatch(level, slant, gap * 1.5, 0.45, ink)
+                hatch(level, cross, gap * 3, 0.3, ink)
+                return
+            }
+            if f.isGround, f.sunlight > 0 {
+                // Bare, so that what lies on it reads.
+            } else if f.isSlope, f.sunlight > 0 {
                 // Down the slope, the way rain runs, and closer together on the darker side.
                 hatch(level, 1.5, gap * (f.sunlight > 0.75 ? 3 : 1.5), 0.3)
             } else if f.sunlight <= 0 {
@@ -60,7 +66,7 @@ extension Renderer {
             (f.isDaylit && !f.isGround ? NSColor(white: dark, alpha: 1) : shade.withAlphaComponent(f.isGround ? 0.22 : 0.17)).setFill()
             cast.fill()
             cast.addClip()
-            if f.isLevelGround { hatch(level, slant, gap, 0.38) } else {
+            if f.isLevelGround || f.isGround { hatch(level, slant, gap, 0.38) } else {
                 hatch(level, slant, gap, 0.3)
                 if !f.isDaylit || !f.facesLeft { hatch(level, cross, gap * 1.5, 0.3) }
             }
@@ -84,9 +90,9 @@ extension Renderer {
             }
             edges.lineWidth = 1.2
             edges.lineCapStyle = .round
-            graphite.setStroke()
+            let onGround = faces[i..<end].contains { $0.isGround || $0.isEarth }
+            (onGround ? ink : graphite).setStroke()
             edges.stroke()
-            let onGround = faces[i..<end].contains(where: \.isGround)
             for f in faces[i..<end] where f.isInk {
                 drawMark(f, onGround ? ink : graphite)
                 drawName(f, onGround ? ink : graphite)

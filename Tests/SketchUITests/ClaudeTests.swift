@@ -194,6 +194,32 @@ struct ClaudeTests {
         #expect(!after.contains("Breakfast") && after.contains("Garden"), "\(after)")
     }
 
+    @Test func claudeCanSetTheGround() throws {
+        try plan()
+        let main = editor.floors[editor.floor].name
+        func mark(_ x: String, _ y: String, _ below: String) -> [String: Any] { ["x": x, "y": y, "below": below] }
+        #expect(try !run("get_drawing").contains("Ground, measured"))
+        editor.addFloor(above: false)
+        try run("add_rooms", ["floor": "Basement", "rooms": [["name": "Shop", "width": "20 ft", "depth": "14 ft"]]])
+        let deep = try run("get_drawing", ["floor": "Basement"])
+        #expect(deep.contains("Ground, measured from \(main): level, just under that floor. This floor is a basement."), "\(deep)")
+        let said = try run("set_ground", ["marks": [mark("10 ft", "-2 ft", "6 in"), mark("10 ft", "20 ft", "9 ft")]])
+        #expect(said.contains("6\" below it at") && said.contains("9' below it at") && said.contains("an even slope through both"), "\(said)")
+        #expect(editor.floors.first(where: { $0.name == main })?.drawing.grades.count == 2)
+        func look(_ g: String) throws -> Data? { try ClaudeTools.run("get_picture", ["view": "southeast", "ground": g], on: editor, called: "Test").picture }
+        let (cut, whole) = (try look("cutaway"), try look("whole"))
+        #expect(cut != whole)
+        for bad: [[String: Any]] in [[mark("0", "0", "1 ft"), mark("0", "2 in", "2 ft")], [["x": "0", "y": "0"]], [mark("0", "0", "1 ft"), mark("9 ft", "0", "1 ft"), mark("0", "9 ft", "1 ft")]] {
+            #expect(!refusal("set_ground", ["marks": bad]).isEmpty)
+        }
+        #expect(try run("set_ground", ["marks": [mark("0", "-2 ft", "-1 ft")]]).contains("1' above it at"))
+        // The person's own mark is left alone unless they ask.
+        editor.go(to: editor.floors.main)
+        editor.edit { d in d.set(.drop, of: d.grades[0].id, to: 24) }
+        #expect(refusal("set_ground", ["marks": []]).contains("settled"))
+        #expect(try run("set_ground", ["marks": [], "person_asked": true]).contains("level, just under that floor"))
+    }
+
     @Test func claudeCanRoofTheHouse() throws {
         func look(_ a: [String: Any]) throws -> ClaudeTools.Answer { try ClaudeTools.run("get_picture", a, on: editor, called: "Test") }
         #expect(refusal("add_roof", ["shape": "gable"]).contains("no walls"))
@@ -288,7 +314,7 @@ struct ClaudeTests {
         #expect(replies.compactMap { $0["id"] as? Int } == [1, 2, 3, 4, 5, 6])
         let results = replies.map { $0["result"] as? [String: Any] }
         #expect(results[0]?["protocolVersion"] as? String == "2025-06-18")
-        #expect((results[1]?["tools"] as? [Any])?.count == 12)
+        #expect((results[1]?["tools"] as? [Any])?.count == 13)
         #expect(results[2]?["isError"] as? Bool == false && editor.drawing.rooms.first?.name == "Den")
         #expect((results[3]?["content"] as? [[String: Any]])?.last?["mimeType"] as? String == "image/png")
         #expect(replies[4]["error"] != nil && replies[5]["error"] != nil)

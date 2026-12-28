@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "quadrille",
   "display_name": "Quadrille",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Lets Claude read and draw floor plans to scale in Quadrille.",
   "long_description": "Claude can start a house drawing, add floors, rooms, areas, doors, windows and roofs at real sizes, move walls, and look at the result, while you edit the same drawing by hand. Needs the Quadrille app on this Mac. Whatever Claude reads from a drawing becomes part of that chat.",
   "author": { "name": "Moosechief", "url": "https://github.com/moosechief" },
@@ -24,6 +24,7 @@
     { "name": "add_stairs", "description": "Add stairs" },
     { "name": "add_roof", "description": "Add a roof" },
     { "name": "set_loft", "description": "Set the depth of a loft" },
+    { "name": "set_ground", "description": "Set the ground" },
     { "name": "move_wall", "description": "Move a wall" },
     { "name": "remove", "description": "Remove things" }
   ],

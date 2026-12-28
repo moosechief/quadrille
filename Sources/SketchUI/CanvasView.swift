@@ -116,6 +116,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             let pin = snapped(p)
             drag = .part(pin)
             place(at: pin, toward: pin)
+        case .grade: editor.addGrade(at: snapped(p))
         case .polygon:
             editor.selection = []
             let c = nextCorner(e)
@@ -513,7 +514,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func rotateHandle() -> (at: CGPoint, stem: CGPoint, center: Point)? {
         guard editor.tool == .select, !editor.movable.isEmpty, let (lo, hi) = editor.drawing.bounds(of: editor.movable) else { return nil }
         if let s = editor.selected {
-            if s.isLinear || s.isOpening || s.kind == .loft { return nil }
+            if s.isLinear || s.isOpening || s.kind == .loft || s.kind == .grade { return nil }
             if s.isBox {
                 let top = editor.toScreen((s.corners[0] + s.corners[1]) * 0.5)
                 return (CGPoint(x: top.x + sin(s.rotation) * 42, y: top.y - cos(s.rotation) * 42), top, s.center)

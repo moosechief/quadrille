@@ -5,14 +5,14 @@ typealias Shape = SketchCore.Shape
 typealias Point = SketchCore.Point
 
 public enum Tool: String, CaseIterable {
-    case select, hand, wall, door, window, stairs, roof, line, rectangle, ellipse, polygon, text, tape
+    case select, hand, wall, door, window, stairs, roof, grade, line, rectangle, ellipse, polygon, text, tape
     case resistor, capacitor, diode, battery, toggle, ground
 
     /// The toolbar for each kind of drawing. Blank paper gets only lines and basic shapes.
     static func all(for project: Setup.Project) -> [Tool] {
         switch project {
         case .blank: [.select, .hand, .line, .rectangle, .ellipse, .polygon, .text, .tape]
-        case .house: [.select, .hand, .wall, .door, .window, .stairs, .roof, .line, .rectangle, .ellipse, .polygon, .text, .tape]
+        case .house: [.select, .hand, .wall, .door, .window, .stairs, .roof, .grade, .line, .rectangle, .ellipse, .polygon, .text, .tape]
         case .circuit: [.select, .hand, .line, .resistor, .capacitor, .diode, .battery, .toggle, .ground, .rectangle, .ellipse, .text, .tape]
         case .parts: [.select, .hand, .tape, .line, .rectangle, .ellipse, .polygon, .text]
         }
@@ -24,6 +24,7 @@ public enum Tool: String, CaseIterable {
         case (.rectangle, .circuit): "block"
         case (.toggle, _): "switch"
         case (.tape, _): "tape measure"
+        case (.grade, _): "ground mark"
         default: rawValue
         }
     }
@@ -38,6 +39,7 @@ public enum Tool: String, CaseIterable {
         case .window: "N"
         case .stairs: "U"
         case .roof: "F"
+        case .grade: "G"
         case .line: project == .circuit ? "W" : "L"
         case .rectangle: project == .circuit ? "B" : "R"
         case .ellipse: "O"
@@ -62,6 +64,7 @@ public enum Tool: String, CaseIterable {
         case .window: "window.vertical.closed"
         case .stairs: "stairs"
         case .roof: "house.lodge"
+        case .grade: "arrowtriangle.down"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
         case .polygon: "hexagon"
@@ -123,6 +126,9 @@ public final class Editor: ObservableObject {
     @Published var sunTime: Daylight.Time?
     @Published var sunSeason = Daylight.Season.between
     @Published var roofView = RoofView.off
+    /// Whether the ground is broken away in front of a basement in the 3/4 view.
+    @Published var groundView = GroundView.cutaway
+    var isSunk: Bool { setup.hasWalls && Solids.isSunk(floors.map(\.drawing), main: floors.main) }
     /// Whether the 3/4 view shows the names of rooms and areas.
     @Published var showNames = true
     var hasNames: Bool { setup.hasWalls && floors.contains { $0.drawing.shapes.contains { $0.kind == .text } } }
@@ -195,7 +201,15 @@ public final class Editor: ObservableObject {
     var peekFaces: [Face] { peekScene.faces }
     var peekScene: Solids.Scene {
         guard let p = peek else { return .init() }
-        return Solids.scene(of: floors.map(\.drawing), only: p.allFloors ? nil : floor, corner: p.corner, light: daylight, roof: roofView, areas: setup.hasWalls, names: hasNames && showNames)
+        return Solids.scene(of: floors.map(\.drawing), only: p.allFloors ? nil : floor, corner: p.corner, light: daylight, roof: roofView, areas: setup.hasWalls, names: hasNames && showNames, main: floors.main, ground: groundView)
+    }
+    /// The one floor in the 3/4 view, or nil for all of them. The plan goes to the same floor.
+    var peekFloor: Int? {
+        get { peek?.allFloors == true ? nil : floor }
+        set {
+            if let newValue { go(to: newValue) }
+            peek?.allFloors = newValue == nil
+        }
     }
     var floorBelow: Drawing? { floor > 0 ? floors[floor - 1].drawing : nil }
     var selected: Shape? { selection.count == 1 ? drawing[selection.first!] : nil }
@@ -350,7 +364,7 @@ public final class Editor: ObservableObject {
         let used = Set(floors.map(\.name))
         let name = given ?? (above ? (1...).lazy.map { "Floor \($0)" }.first { !used.contains($0) }!
             : used.contains("Basement") ? "Lower \(floors.count)" : "Basement")
-        floors.insert(Floor(name: name), at: at)
+        floors.insert(Floor(name: name, below: !above), at: at)
         // Inside an A-frame there is a floor already, ready to be pulled back into a loft.
         let new = above ? Solids.lofts(floors.map(\.drawing), floor: at) : []
         floors[at].drawing.add(new)
@@ -402,7 +416,7 @@ public final class Editor: ObservableObject {
     }
 
     func insert(_ shapes: [Shape], offset: Point) {
-        var new = Drawing.copies(of: shapes.filter { $0.kind != .loft })
+        var new = Drawing.copies(of: shapes.filter { $0.kind != .loft && $0.kind != .grade })
         guard !new.isEmpty else { return NSSound.beep() }
         for i in new.indices where !new[i].isOpening { new[i].translate(offset) }
         edit { $0.add(new) }
@@ -537,12 +551,28 @@ public final class Editor: ObservableObject {
         origin = Point(s.a.x - anchor.x / zoom, s.a.y - anchor.y / zoom)
     }
 
+    /// Marks the ground at a spot, which changes nothing until its depth is set. There are at most two marks, so a third click moves the nearer one.
+    func addGrade(at p: Point) {
+        finishText()
+        go(to: floors.main)
+        let marks = drawing.grades, near = marks.min { ($0.a - p).length < ($1.a - p).length }
+        tool = .select
+        if let near, marks.count > 1 || (near.a - p).length < 12 {
+            if marks.count > 1 { edit { $0.move([near.id], by: p - near.a) } }
+            selection = [near.id]
+            return
+        }
+        let mark = Shape.grade(at: p, below: Solids.groundBelow(floors.map(\.drawing), main: floor, at: p))
+        edit { $0.add([mark]) }
+        selection = [mark.id]
+    }
+
     /// Typing a size onto the selected shape. Returns true if the key was used.
     func type(_ characters: String) -> Bool {
         guard let s = selected, !s.locked, s.kind != .text, s.kind != .polygon else { return false }
         if typing == nil {
-            guard let c = characters.first, c.isASCII, c.isNumber || c == "." else { return false }
-            typing = Typing(dimension: s.isLinear ? .length : s.kind == .loft && !s.ridgeIsLevel ? .depth : .width, text: "")
+            guard let c = characters.first, c.isASCII, c.isNumber || c == "." || (c == "-" && s.kind == .grade) else { return false }
+            typing = Typing(dimension: s.kind == .grade ? .drop : s.isLinear ? .length : s.kind == .loft && !s.ridgeIsLevel ? .depth : .width, text: "")
         }
         typing!.text += characters
         return true
@@ -550,7 +580,7 @@ public final class Editor: ObservableObject {
 
     func finishTyping(moveToNext: Bool = false) {
         guard let t = typing else { return }
-        guard let value = units.parse(t.text) else {
+        guard let value = t.dimension == .drop ? units.parseSigned(t.text) : units.parse(t.text) else {
             if t.text.isEmpty { typing = nil } else { NSSound.beep() }
             return
         }

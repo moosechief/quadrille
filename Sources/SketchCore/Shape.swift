@@ -28,7 +28,7 @@ public struct Point: Codable, Equatable {
 public enum LineStyle: String, Codable, CaseIterable { case solid, dashed, dotted }
 
 public struct Shape: Identifiable, Equatable {
-    public enum Kind: String, Codable { case wall, line, rectangle, ellipse, polygon, text, door, window, stairs, roof, loft }
+    public enum Kind: String, Codable { case wall, line, rectangle, ellipse, polygon, text, door, window, stairs, roof, loft, grade }
     public var id = UUID()
     public var kind: Kind
     /// Wall, line, door, window: the two ends (of the center line). Boxes: opposite corners
@@ -54,7 +54,7 @@ public struct Shape: Identifiable, Equatable {
     public var settled = false
     /// Keeps its sizes showing when it isn't selected.
     public var labeled = false
-    /// Windows: height of the sill above the floor.
+    /// Windows: height of the sill above the floor. Ground marks: how far the ground is below the main floor.
     public var lift = 0.0
     /// Lines, boxes and polygons only.
     public var style = LineStyle.solid
@@ -112,6 +112,7 @@ public struct Shape: Identifiable, Equatable {
         switch kind {
         case .wall, .line, .door, .window: length > 0
         case .rectangle, .ellipse, .text, .stairs, .roof, .loft: width > 0 && depth > 0
+        case .grade: true
         case .polygon: points.count > 2 && area > 1e-9
         }
     }
@@ -124,6 +125,7 @@ public struct Shape: Identifiable, Equatable {
         switch kind {
         case .wall, .line, .door, .window: [a, b]
         case .polygon: points
+        case .grade: [a]
         case .rectangle, .ellipse, .text, .stairs, .roof, .loft: [a, Point(b.x, a.y), b, Point(a.x, b.y)].map { $0.rotated(by: rotation, around: center) }
         }
     }
@@ -133,12 +135,14 @@ public struct Shape: Identifiable, Equatable {
         switch kind {
         case .wall, .line: [(a, b)]
         case .rectangle, .polygon, .stairs, .roof, .loft: Array(zip(corners, corners.dropFirst() + corners.prefix(1)))
-        case .ellipse, .text, .door, .window: []
+        case .ellipse, .text, .door, .window, .grade: []
         }
     }
 
     public func contains(_ p: Point, slop: Double) -> Bool {
         switch kind {
+        // It is drawn the same size however far away.
+        case .grade: return (p - a).length <= 3 * slop
         case .wall, .line, .door, .window:
             return p.distance(toSegment: a, b) <= thickness / 2 + slop
         case .rectangle, .text, .ellipse, .stairs, .roof, .loft:

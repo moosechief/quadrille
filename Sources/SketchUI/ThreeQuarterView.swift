@@ -21,10 +21,13 @@ struct ThreeQuarterView: View {
                         .help("Next corner (→)").accessibilityLabel("Next corner")
                     if editor.floors.count > 1 {
                         Divider().frame(height: 16)
-                        Picker("Floors", selection: Binding { peek.allFloors } set: { editor.peek?.allFloors = $0 }) {
-                            Text(editor.floors[editor.floor].name).tag(false)
-                            Text("All Floors").tag(true)
-                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        Menu(editor.peekFloor.map { editor.floors[$0].name } ?? "All Floors") {
+                            Picker("Floors", selection: Binding { editor.peekFloor } set: { editor.peekFloor = $0 }) {
+                                Text("All Floors").tag(Int?.none)
+                                ForEach(editor.floors.indices.reversed(), id: \.self) { Text(editor.floors[$0].name).tag(Optional($0)) }
+                            }.pickerStyle(.inline).labelsHidden()
+                        }
+                        .menuStyle(.borderlessButton).fixedSize().help("Show the whole house, or one floor by itself")
                     }
                     if editor.hasRoof {
                         Divider().frame(height: 16)
@@ -32,6 +35,13 @@ struct ThreeQuarterView: View {
                         Picker("Roof", selection: $editor.roofView) {
                             ForEach(RoofView.allCases, id: \.self) { Text($0.rawValue.capitalized) }
                         }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Hide the roof, cut it open to look inside, or show it whole")
+                    }
+                    if editor.isSunk, peek.allFloors || editor.floor == 0 {
+                        Divider().frame(height: 16)
+                        Text("Ground").foregroundStyle(.secondary)
+                        Picker("Ground", selection: $editor.groundView) {
+                            ForEach(GroundView.allCases, id: \.self) { Text($0.rawValue.capitalized) }
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Break the ground away in front of the basement, or show it whole")
                     }
                     if editor.setup.hasWalls {
                         Divider().frame(height: 16)

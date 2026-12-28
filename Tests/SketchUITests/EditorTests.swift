@@ -992,6 +992,155 @@ final class EditorTests {
         #expect(zooms.count == 1 && still, "\(zooms) \(spots.prefix(4))")
     }
 
+    @Test func anyFloorStandsByItself() throws {
+        editor.start(Setup(.house))
+        drawRoom()
+        editor.addFloor(above: false); drawRoom()
+        editor.addFloor(above: true); drawRoom(); press("n"); click(Point(120, 144))
+        #expect(editor.floors.map(\.name) == ["Basement", "Floor 1", "Floor 2"])
+        editor.go(to: 1)
+        editor.togglePeek()
+        #expect(editor.peekFloor == nil)
+        let all = editor.peekFaces.count
+        for i in 0..<3 {
+            editor.peekFloor = i
+            #expect(editor.peekFloor == i && editor.floor == i && editor.peek != nil && !editor.peekFaces.isEmpty && editor.peekFaces.count < all)
+            #expect(editor.peekFaces.contains(where: \.isGlass) == (i == 2))
+            if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+                settle()
+                let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("floor-\(i).png"))
+            }
+        }
+        editor.peekFloor = nil
+        #expect(editor.peekFaces.count == all)
+        press("\u{1b}", code: 53)
+        #expect(editor.floor == 2, "the plan shows the floor last looked at")
+        // Words beside a ground mark at the edge fit in a picture of the plan.
+        var d = Drawing()
+        try d.addRoom(at: Point(0, 0), width: 120, depth: 240, thickness: 4.5)
+        func wide(_ d: Drawing) -> Int { Export.plan(d, setup: Setup(.house), paper: true, sharpness: 1).flatMap(NSBitmapImageRep.init(data:))?.pixelsWide ?? 0 }
+        d.add([.grade(at: Point(200, 0), below: 6)])
+        var bare = d
+        bare.shapes[bare.shapes.count - 1] = Shape(.line, Point(200, 0), Point(200, 1))
+        let (w, b) = (wide(d), wide(bare))
+        #expect(b > 0 && w > b + 60, "\(w) \(b)")
+    }
+
+    @Test func theGroundIsClickedAndTyped() throws {
+        func shot(_ name: String) throws {
+            guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+            settle()
+            let v = window.contentView!, rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mark-" + name + ".png"))
+        }
+        editor.start(Setup(.house))
+        drawRoom()
+        editor.edit { try? $0.addRoom(at: Point(-60, -80), width: 1, depth: 1, thickness: 1) }
+        editor.undo()
+        editor.addFloor(above: false)
+        #expect(editor.floors.main == 1 && editor.isSunk == false, "an empty floor has nothing to bury")
+        drawRoom()
+        press("n"); click(Point(120, 144))
+        #expect(editor.isSunk)
+
+        // From the basement, a click goes to the main floor. The mark starts where the ground is, so nothing moves yet.
+        let before = editor.peekScene.faces.count
+        press("g"); click(Point(120, -40))
+        var marks: [SketchCore.Shape] { editor.floors[1].drawing.grades }
+        #expect(editor.floor == 1 && editor.tool == .select && marks.count == 1 && editor.selected?.kind == .grade && before == editor.peekScene.faces.count)
+        #expect(marks[0].lift == 12, "\(marks[0].lift)")
+        press("6\""); press("\r", code: 36)
+        #expect(marks[0].lift == 6 && marks[0].settled)
+        press("g"); click(Point(120, 190))
+        press("9'"); try shot("typing"); press("\r", code: 36)
+        #expect(marks.count == 2 && marks[1].lift == 108)
+        editor.selection = []; try shot("slope")
+        editor.selection = [marks[1].id]; try shot("selected")
+        // A third click moves the nearer one, and keeps its depth.
+        press("g"); click(Point(60, 200))
+        #expect(marks.count == 2 && marks[1].lift == 108 && (marks[1].a - Point(60, 200)).length < 7)
+        editor.undo()
+        #expect(marks[1].a.x > 100)
+        // It drags like anything else.
+        editor.selection = []
+        drag(marks[1].a, marks[1].a + Point(24, 24))
+        #expect(marks[1].a.x > 130 && marks[1].a == marks[1].b)
+        press("-1'"); press("\r", code: 36)
+        #expect(marks[1].lift == -12)
+        editor.edit { $0.delete(Set(marks.map(\.id))) }
+        #expect(marks.isEmpty && editor.isSunk)
+
+        editor.go(to: 0)
+        editor.selection = [try #require(editor.drawing.shapes.first { $0.isOpening }).id]
+        try shot("window")
+        editor.togglePeek(); try shot("view"); editor.togglePeek()
+        editor.start(Setup(.blank))
+        #expect(!editor.tools.contains(.grade))
+    }
+
+    @Test func theHouseHoldsStillInTheGround() throws {
+        var low = Drawing()
+        try low.addRoom(at: Point(0, 0), width: 300, depth: 150, thickness: 4.5)
+        var top = low
+        top.add([.grade(at: Point(0, -10), below: 6), .grade(at: Point(80, 170), below: 90)])
+        var frames: [Solids.Frame] = [], spots: [Point] = []
+        for ground in GroundView.allCases {
+            for light in [nil, Daylight(.midday, .winter), Daylight(.morning, .summer)] {
+                for corner in 0..<4 {
+                    let f = Solids.scene(of: [low, top], corner: corner, light: light, main: 1, ground: ground).frame
+                    let p = [Point(150, 75), Point(75, -150), Point(-150, -75), Point(-75, 150)][corner]
+                    frames.append(f)
+                    spots.append(Face.project(Point3(p.x, p.y, 0)) - f.center)
+                }
+            }
+        }
+        #expect(frames.allSatisfy { $0.half.isNear(frames[0].half) } && spots.allSatisfy { $0.isNear(spots[0]) })
+    }
+
+    @Test func groundPictures() throws {
+        typealias Shape = SketchCore.Shape
+        func words(_ s: String, _ x: Double, _ y: Double, _ size: Double = 10) -> Shape {
+            let m = Editor.measure(s, textSize: size)
+            return Shape(text: s, at: Point(x - m.x / 2, y - m.y / 2), textSize: size, size: m)
+        }
+        func house(_ marks: [Shape]) throws -> [Drawing] {
+            var low = Drawing(), d = Drawing()
+            for i in [0, 1] {
+                var f = Drawing()
+                try f.addRoom(at: Point(0, 0), width: 180, depth: 216, thickness: 4.5)
+                try f.addRoom(at: Point(184.5, 0), width: 150, depth: 216, thickness: 4.5)
+                let south = f.shapes.filter { $0.kind == .wall && $0.a.y > 210 && $0.b.y > 210 }, east = f.shapes.filter { $0.kind == .wall && $0.a.x > 330 && $0.b.x > 330 }
+                f.add([Shape(.door, on: south[0], along: 60), Shape(.window, on: south[1], along: 70), Shape(.window, on: east[0], along: 100)])
+                if i == 0 { low = f } else { d = f }
+            }
+            low.add([words("Shop", 90, 90), .stairs(at: Point(190, 20), up: .north)])
+            var yard = Shape(.rectangle, Point(-150, 10), Point(-30, 200)), drive = Shape(.rectangle, Point(200, 240), Point(300, 420))
+            (yard.style, drive.style) = (.dotted, .dotted)
+            d.add([yard, words("Garden", -90, 100, 14), drive, words("Drive", 250, 330, 14), .roof(.gable, Point(-4.5, -4.5), Point(339, 220.5))] + marks)
+            return [low, d]
+        }
+        let north = Point(165, -4.5), south = Point(165, 220.5)
+        let sets: [(String, [Shape])] = [("full", []), ("half", [.grade(at: north, below: 48)]), ("walkout", [.grade(at: north, below: 6), .grade(at: south, below: 108)])]
+        for (name, marks) in sets {
+            let h = try house(marks)
+            for view in GroundView.allCases {
+                for corner in 0..<4 {
+                    var png: Data?
+                    let took = ContinuousClock().measure { png = Export.standing(Solids.scene(of: h, corner: corner, main: 1, ground: view), setup: Setup(.house)) }
+                    #expect(png != nil && took < .milliseconds(1500), "\(name) \(took)")
+                    if let dir = ProcessInfo.processInfo.environment["SHOTS"] { try png?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ground-\(name)-\(view)-\(corner).png")) }
+                }
+            }
+            if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+                try Export.standing(Solids.scene(of: h, only: 0, corner: 0, main: 1), setup: Setup(.house))?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ground-\(name)-only.png"))
+                try Export.standing(Solids.scene(of: h, corner: 0, light: Daylight(.afternoon, .winter), main: 1), setup: Setup(.house))?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ground-\(name)-sun.png"))
+            }
+        }
+    }
+
     @Test func areaPictures() throws {
         typealias Shape = SketchCore.Shape
         func words(_ s: String, _ x: Double, _ y: Double, _ size: Double = 10) -> Shape {

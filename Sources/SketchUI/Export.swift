@@ -27,8 +27,10 @@ enum Export {
         all.shapes += below?.shapes ?? []
         guard let (lo, hi) = all.extent else { return nil }
         let margin = 56.0, zoom = 1100 / max(hi.x - lo.x, hi.y - lo.y, 0.01)
-        let size = CGSize(width: ((hi.x - lo.x) * zoom + 2 * margin).rounded(.up), height: ((hi.y - lo.y) * zoom + 2 * margin).rounded(.up))
-        let r = Renderer(zoom: zoom, origin: lo - Point(margin, margin) * (1 / zoom), size: size, setup: setup)
+        var size = CGSize(width: ((hi.x - lo.x) * zoom + 2 * margin).rounded(.up), height: ((hi.y - lo.y) * zoom + 2 * margin).rounded(.up))
+        let from = lo - Point(margin, margin) * (1 / zoom)
+        size.width = max(size.width, Renderer(zoom: zoom, origin: from, size: size, setup: setup).groundReach(all).rounded(.up))
+        let r = Renderer(zoom: zoom, origin: from, size: size, setup: setup)
         return png(size, sharpness) {
             if paper { r.drawPaper() }
             if let below { r.drawFaint(below) }
@@ -141,7 +143,9 @@ enum Export {
             guard let (lo, hi) = d.extent else { return [] }
             // Room for line thickness, and for dimension labels if any show.
             let pad = setup.showSizes || d.shapes.contains(where: \.labeled) ? 40.0 : 4.0
-            let w = (hi.x - lo.x) * zoom + 2 * pad, h = (hi.y - lo.y) * zoom + 2 * pad
+            // And for the words beside a ground mark at the right.
+            let words = max(0, Renderer(zoom: zoom, origin: lo, size: o.page, setup: setup).groundReach(d) - (hi.x - lo.x) * zoom - pad)
+            let w = (hi.x - lo.x) * zoom + 2 * pad + words, h = (hi.y - lo.y) * zoom + 2 * pad
             func grid(_ p: CGSize) -> (Int, Int) {
                 (max(1, Int((h / area(p).height - 1e-6).rounded(.up))), max(1, Int((w / area(p).width - 1e-6).rounded(.up))))
             }

@@ -41,6 +41,7 @@ struct ContentView: View {
         case .wall, .line: return "Drag to draw a \(editor.tool.rawValue). Then type its size, like \(example), and press Return."
         case .stairs: return "Click for stairs of the usual size, or drag from the bottom step to the top one."
         case .roof: return "Draw some walls first. Then click inside them to put a roof on."
+        case .grade: return "Click a spot outside the house. Then type how far the ground there is below the main floor, like 4'."
         case .rectangle, .ellipse: return "Drag to draw. Then type its width, press Tab, and type its depth."
         case .polygon: return "Click each corner. Click the first one again to finish."
         case .text: return nil
@@ -313,10 +314,18 @@ private struct SelectionPanel: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else if s.isBox || s.kind == .polygon || s.isOpening { length("Width", s.width, .width) }
         if s.kind != .loft, s.isBox || s.kind == .polygon { length("Depth", s.depth, .depth) }
-        if s.kind != .text && s.kind != .roof && s.kind != .loft && !editor.isArea(s) {
+        if s.kind != .text && s.kind != .roof && s.kind != .loft && s.kind != .grade && !editor.isArea(s) {
             EntryField(s.kind == .stairs ? "Climb" : "Height", editor.units.format(s.height), parse: heightOrZero, editor) { v in
                 editor.edit { $0.update([s.id]) { $0.height = v } }
             }
+        }
+        if s.kind == .grade {
+            EntryField("Below", editor.units.formatSigned(s.lift), parse: editor.units.parseSigned, editor) { editor.set(.drop, to: $0) }
+            Text(groundNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let over = Solids.ground(over: s, editor.floors.map(\.drawing), main: editor.floors.main, floor: editor.floor) {
+            Text(over >= s.height ? "This \(s.kind.rawValue) is under the ground." : "The ground outside is \(editor.units.format(over)) above the bottom of this \(s.kind.rawValue).")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         if editor.isArea(s) {
             Text("\(editor.units.formatArea(s.size)) of \(s.style == .dashed ? "floor, level with this one" : "ground"). Write inside it to name it.")
@@ -352,6 +361,14 @@ private struct SelectionPanel: View {
             EntryField("Really", "", prompt: editor.units == .imperial ? "12'" : editor.units == .metric ? "4 m" : "2.5",
                        parse: editor.units.parse, editor) { editor.rescaleDrawing(soSelectedIs: $0) }
         }
+    }
+
+    private var groundNote: String {
+        let marks = editor.drawing.grades, floor = editor.floors[editor.floor].name
+        guard marks.count > 1 else { return "The ground is this far below \(floor) all the way around. Mark a second spot to make a slope." }
+        let drop = abs(marks[0].lift - marks[1].lift), run = (marks[0].a - marks[1].a).length
+        if run < 12 { return "The two marks are too close together to make a slope." }
+        return drop < 0.01 ? "Both marks are the same, so the ground is level." : "The ground drops \(editor.units.format(drop)) over the \(editor.units.format(run)) between the marks, and keeps that slope beyond them."
     }
 
     /// Flat is a fine height for most things, but not for a wall, door or stairs.

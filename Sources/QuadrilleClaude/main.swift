@@ -36,6 +36,7 @@ let tools: [[String: Any]] = [
                             "time": text("With a corner view: lights the house with the real sun, and tells how much of each room's floor it reaches. Morning and afternoon are halfway between noon and sunrise or sunset. Midday if only season is given.", ["morning", "midday", "afternoon"]),
                             "season": text("Goes with time. Spring or fall if left out.", ["summer", "spring or fall", "winter"]),
                             "roof": text("With a corner view: off hides the roof, and is the default; cutaway breaks the near part away along a ragged line, to show the rooms under it; on shows it whole.", ["off", "cutaway", "on"]),
+                            "ground": text("With a corner view of a house with a basement: cutaway breaks the ground away in front of it, and is the default; whole shows how the house sits in the ground, with everything in the yard.", ["cutaway", "whole"]),
                             "labels": ["type": "boolean", "description": "With a corner view: names rooms and areas on their floors. On if left out."]]),
      "annotations": ["readOnlyHint": true]],
     ["name": "add_floor", "title": "Add a floor",
@@ -100,6 +101,11 @@ let tools: [[String: Any]] = [
      "inputSchema": object(["drawing": drawing, "floor": floor, "depth": text("How far the loft reaches from its end wall, with its unit. From end to end if left out."),
                             "against": text("The end wall it starts from. Needed with depth.", sides),
                             "railing": ["type": "boolean", "description": "Adds a railing 3 ft high along the open edge. An earlier railing is taken away either way."], "person_asked": asked], ["drawing"]),
+     "annotations": ["readOnlyHint": false, "destructiveHint": false]],
+    ["name": "set_ground", "title": "Set the ground",
+     "description": "Says how high the ground is around the house, measured down from the main floor. One mark makes level ground: 4 ft below gives a half-basement. Two marks make one even slope through both, such as a hillside: 6 in below at the back and 9 ft below at the front gives a walk-out basement. Replaces any earlier marks; an empty list puts the ground back just under the main floor. A basement is a floor added below with add_floor; without marks it is entirely underground.",
+     "inputSchema": object(["drawing": drawing, "marks": list(object(["x": text("With its unit."), "y": text("With its unit."), "below": text("How far the ground there is below the main floor, with its unit. 0 is level with it, and negative is higher.")], ["x", "y", "below"])),
+                            "person_asked": asked], ["drawing", "marks"]),
      "annotations": ["readOnlyHint": false, "destructiveHint": false]],
     ["name": "move_wall", "title": "Move a wall",
      "description": "Slides one wall of a room to make the room bigger or smaller. The room on the other side gives up or gains that space, and a roof that ends at the wall goes with it.",
@@ -188,7 +194,7 @@ while let line = readLine() {
     case "initialize":
         let known = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"], wanted = p["protocolVersion"] as? String ?? ""
         send(["id": id, "result": ["protocolVersion": known.contains(wanted) ? wanted : known.last!, "capabilities": ["tools": [String: Any]()],
-                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.10.0"], "instructions": instructions]])
+                                   "serverInfo": ["name": "quadrille", "title": "Quadrille", "version": "0.11.0"], "instructions": instructions]])
     case "ping": send(["id": id, "result": [String: Any]()])
     case "tools/list": send(["id": id, "result": ["tools": tools]])
     case "tools/call":

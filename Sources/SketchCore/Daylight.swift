@@ -42,8 +42,8 @@ public struct Daylight: Equatable {
 
 extension Solids {
     /// How much of each room's floor is in direct sun, from 0 to 1, counting doors as open. One list for each floor shown.
-    public static func sunOnFloors(_ house: [Drawing], only: Int? = nil, light: Daylight) -> [[(room: Room, share: Double)]] {
-        let s = standing(house, only: only, corner: 0, light: light), n = 30
+    public static func sunOnFloors(_ house: [Drawing], only: Int? = nil, light: Daylight, main: Int = 0) -> [[(room: Room, share: Double)]] {
+        let s = standing(house, only: only, corner: 0, light: light, main: main), n = 30
         return zip(s.closed, s.bases).map { d, base in
             d.rooms.map { r in
                 var (all, lit) = (0, 0)
@@ -52,7 +52,7 @@ extension Solids {
                         let p = Point(r.min.x + r.width * (Double(i) + 0.5) / Double(n), r.min.y + r.depth * (Double(j) + 0.5) / Double(n))
                         guard r.contains(p) else { continue }
                         all += 1
-                        if !(s.blocks + s.roofBlocks).contains(where: { $0.stops(Point3(p, base + 0.02), toward: s.sun) }) { lit += 1 }
+                        if !(s.blocks + s.roofBlocks + s.earthBlocks).contains(where: { $0.stops(Point3(p, base + 0.02), toward: s.sun) }) { lit += 1 }
                     }
                 }
                 return (r, all > 0 ? Double(lit) / Double(all) : 0)

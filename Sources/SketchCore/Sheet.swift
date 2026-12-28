@@ -40,7 +40,7 @@ struct Sheet {
     }
 
     /// What is left after taking out a convex region, with lines drawn only where it really was cut.
-    func minus(_ region: [Half]) -> [Sheet] {
+    func minus(_ region: [Half], edge: Bool = true) -> [Sheet] {
         var rest = self, out: [Sheet] = []
         for h in region {
             let (beyond, within) = rest.cut(h, edge: false)
@@ -48,7 +48,7 @@ struct Sheet {
             if let beyond { out.append(beyond) }
             rest = within
         }
-        return out.map { $0.lined(along: rest) }
+        return edge ? out.map { $0.lined(along: rest) } : out
     }
 
     /// Turns the stretches of this piece's sides that touch `o` into real edges.

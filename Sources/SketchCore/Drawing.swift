@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Measure { case length, width, depth, thickness }
+public enum Measure { case length, width, depth, thickness, drop }
 
 /// Everything on one floor.
 public struct Drawing: Codable, Equatable {
@@ -11,7 +11,8 @@ public struct Drawing: Codable, Equatable {
 
     /// With `areas`, broken outlines are areas, which lie under everything else.
     public func hit(_ p: Point, slop: Double, areas: Bool = false) -> Shape? {
-        shapes.last { $0.isOpening && $0.contains(p, slop: slop) }
+        shapes.last { $0.kind == .grade && $0.contains(p, slop: slop) }
+            ?? shapes.last { $0.isOpening && $0.contains(p, slop: slop) }
             ?? shapes.last { $0.isLinear && $0.contains(p, slop: slop) }
             ?? shapes.last { $0.kind != .roof && $0.kind != .loft && !(areas && $0.isArea) && $0.contains(p, slop: slop) }
             // Only the lines of a roof, or nothing under it could be reached.
@@ -104,11 +105,12 @@ public struct Drawing: Codable, Equatable {
     /// Sets one exact size, which settles the shape. Rooms stay closed: walls joined to the moving end
     /// come along. Lines do the same with other lines. Walls and lines don't pull on each other.
     public mutating func set(_ dimension: Measure, of id: UUID, to value: Double) {
-        guard value > 0, let i = shapes.firstIndex(where: { $0.id == id }), !shapes[i].locked else { return }
+        guard value > 0 || dimension == .drop, let i = shapes.firstIndex(where: { $0.id == id }), !shapes[i].locked else { return }
         let before = self
         shapes[i].settled = true
         switch dimension {
         case .thickness: shapes[i].thickness = value
+        case .drop: shapes[i].lift = value
         case .width where shapes[i].isOpening: shapes[i].span = value
         case .width: shapes[i].resize(width: value)
         case .depth: shapes[i].resize(depth: value)

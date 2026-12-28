@@ -51,7 +51,7 @@ enum ClaudeTools {
     /// Runs one tool on one drawing. Each change is a single step for Undo, and a refused change leaves no trace.
     static func run(_ tool: String, _ a: [String: Any], on editor: Editor, called name: String) throws -> Answer {
         guard editor.choosing == nil else { throw Refusal("\"\(name)\" is still on its start screen. Use start_drawing to begin it.") }
-        let i = try floor(a["floor"], of: editor)
+        let i = tool == "set_ground" ? editor.floors.main : try floor(a["floor"], of: editor)
         switch tool {
         case "get_drawing":
             return Answer(text: describe(editor, floor: i, called: name))
@@ -60,6 +60,7 @@ enum ClaudeTools {
             guard let roof = RoofView(rawValue: a["roof"] as? String ?? "off") else { throw Refusal("roof has to be one of: \(RoofView.allCases.map(\.rawValue).joined(separator: ", ")).") }
             if roof != .off, view == "above" { throw Refusal("The roof shows only when the house is standing up. Give a view from a corner too. From above, roofs are always outlined.") }
             if roof != .off, !editor.hasRoof { throw Refusal("There is no roof yet. Use add_roof.") }
+            guard let ground = GroundView(rawValue: a["ground"] as? String ?? "cutaway") else { throw Refusal("ground has to be cutaway or whole.") }
             if light != nil, view == "above" { throw Refusal("Sunlight shows only when the house is standing up. Give a view from a corner too.") }
             if view != "above" {
                 // In the order the 3/4 view turns through them.
@@ -68,7 +69,7 @@ enum ClaudeTools {
                 // One floor if it was named, else the whole house.
                 let one = a["floor"] != nil || editor.floors.count == 1
                 let only = one ? i : nil
-                let scene = Solids.scene(of: editor.floors.map(\.drawing), only: only, corner: corner, light: light, roof: roof, names: a["labels"] as? Bool ?? true)
+                let scene = Solids.scene(of: editor.floors.map(\.drawing), only: only, corner: corner, light: light, roof: roof, names: a["labels"] as? Bool ?? true, main: editor.floors.main, ground: ground)
                 guard let png = Export.standing(scene, setup: editor.setup, sharpness: 1) else { throw Refusal("There is nothing standing to show yet.") }
                 return Answer(text: "\"\(name)\", \(one ? editor.floors[i].name : "all floors"), standing up \(!editor.hasRoof ? "without a roof" : roof == .off ? "with its roof hidden" : roof == .on ? "with its roof on" : "with its roof cut away"), seen from the \(view) and above." + (light.map { sun($0, on: editor.floors, only: only) } ?? ""), picture: png)
             }
@@ -84,7 +85,7 @@ enum ClaudeTools {
             guard place == "above" || place == "below" else { throw Refusal("position has to be above or below.") }
             editor.addFloor(above: place == "above", name: title.isEmpty ? nil : title)
             return Answer(text: "Done.\n\n" + describe(editor, floor: editor.floor, called: name))
-        case "add_rooms", "add_area", "add_openings", "add_stairs", "add_roof", "set_loft", "move_wall", "remove":
+        case "add_rooms", "add_area", "add_openings", "add_stairs", "add_roof", "set_loft", "set_ground", "move_wall", "remove":
             guard editor.setup.hasWalls else { throw Refusal("\"\(name)\" isn't a house drawing, so it has no walls. Use start_drawing for a house.") }
         default:
             throw Refusal("Quadrille has no tool called \(tool).")
@@ -105,6 +106,7 @@ enum ClaudeTools {
         case "add_stairs": try addStairs(a, to: &d, rooms)
         case "add_roof": try addRoof(a, to: &d, rooms, above: editor.floors[(i + 1)...].map(\.drawing))
         case "set_loft": try setLoft(a, in: &d, house: editor.floors.map(\.drawing), floor: i, editor.setup)
+        case "set_ground": try setGround(a, in: &d)
         case "move_wall": try moveWall(a, in: &d, rooms)
         default: try remove(a, from: &d, rooms)
         }
@@ -347,6 +349,20 @@ enum ClaudeTools {
         d.add([rail])
     }
 
+    private static func setGround(_ a: [String: Any], in d: inout Drawing) throws {
+        guard let list = a["marks"] as? [[String: Any]], list.count <= 2 else { throw Refusal("Nothing was changed. Give marks as a list of one or two, or an empty list for level ground at the main floor.") }
+        let old = d.shapes.filter { $0.kind == .grade }
+        if old.contains(where: \.locked) { throw Refusal("Nothing was changed. The person locked a ground mark.") }
+        try keepSettled(old, a)
+        let new = try list.map { m -> Shape in
+            guard let v = try length(m, "below", signed: true) else { throw Refusal("Nothing was changed. below is missing.") }
+            return .grade(at: Point(try place(m, "x"), try place(m, "y")), below: v)
+        }
+        if new.count == 2, (new[0].a - new[1].a).length < 12 { throw Refusal("Nothing was changed. The two marks have to be at least 1 ft apart.") }
+        d.shapes.removeAll { $0.kind == .grade }
+        d.add(new)
+    }
+
     private static func moveWall(_ a: [String: Any], in d: inout Drawing, _ rooms: Rooms) throws {
         let r = try room(a["room"], in: rooms(d)), s = try side(a)
         guard let by = try length(a, "by", signed: true), by != 0 else { throw Refusal("by is missing") }
@@ -415,7 +431,7 @@ enum ClaudeTools {
         let names = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
         var out = ["\n\nReal sun, \(l.season.rawValue), \(l.time.rawValue), at latitude \(Int(abs(l.latitude).rounded()))° \(l.latitude < 0 ? "S" : "N"): \(Int(l.height.rounded()))° up, from true \(names[Int((l.bearing / 45).rounded()) % 8]). \(trueNorth(l.north))"]
         out.append("Share of each room's floor in direct sun, with doors open and a ceiling over every room; trees and neighbors are not counted\(floors.contains { $0.drawing.shapes.contains { $0.kind == .roof } } ? ", but the roof and its eaves are" : ""):")
-        for (f, rooms) in zip(only.map { [floors[$0]] } ?? floors, Solids.sunOnFloors(floors.map(\.drawing), only: only, light: l)) {
+        for (f, rooms) in zip(only.map { [floors[$0]] } ?? floors, Solids.sunOnFloors(floors.map(\.drawing), only: only, light: l, main: floors.main)) {
             for r in rooms { out.append("- \(f.name), \(r.room.name.isEmpty ? "unnamed room" : r.room.name): \(r.share == 0 ? "none" : r.share < 0.01 ? "under 1%" : "\(Int((r.share * 100).rounded()))%")") }
         }
         return out.joined(separator: "\n")
@@ -447,7 +463,16 @@ enum ClaudeTools {
                 reached.formUnion([left, right])
                 line += ", opens into \(o.swing & 2 == 0 ? left : right), hinge at \(at(o.swing & 1 == 0 ? o.a : o.b))"
             }
+            if let over = Solids.ground(over: o, house, main: editor.floors.main, floor: i) {
+                line += over >= o.height ? " (UNDER THE GROUND)" : " (THE GROUND outside is \(size(over)) above its bottom)"
+            }
             openingLines.append(line + settled(o))
+        }
+        let main = editor.floors.main, marks = house[main].grades
+        if main > 0 || !marks.isEmpty {
+            let said = marks.map { "\(abs($0.lift) < 0.01 ? "level with it" : size(abs($0.lift)) + ($0.lift > 0 ? " below it" : " above it")) at \(at($0.a))" + settled($0) }
+            out.append("\nGround, measured from \(editor.floors[main].name): " + (said.isEmpty ? "level, just under that floor" : said.joined(separator: "; ") + (marks.count > 1 ? "; an even slope through both" : "; level all around"))
+                + (i < main ? ". This floor is a basement." : "."))
         }
         out.append("\nRooms, by clear inside size (east-west x north-south):" + (rooms.isEmpty ? " none" : ""))
         for r in rooms {
@@ -467,7 +492,7 @@ enum ClaudeTools {
             let turned = abs(s.rotation) > 0.001 ? ", turned \(Int((s.rotation * 180 / .pi).rounded())) degrees" : ""
             out.append("- \(name.isEmpty ? "unnamed area" : name) \(short(s)): \(s.style == .dashed ? "floor" : "landscape"), \(size(s.width)) x \(size(s.depth)), \(u.formatArea(s.size)), centered at \(at(s.center)), in \(beyond(s.heart))" + turned + settled(s))
         }
-        let rest = d.shapes.filter { $0.kind != .wall && !$0.isOpening && !$0.isArea }
+        let rest = d.shapes.filter { $0.kind != .wall && $0.kind != .grade && !$0.isOpening && !$0.isArea }
         if !rest.isEmpty { out.append("\nEverything else:") }
         for s in rest {
             let what = s.kind == .text ? "words \(short(s)) \"\(s.text)\"" : "\(s.style == .solid ? "" : s.style.rawValue + " ")\(s.kind.rawValue) \(short(s))"
